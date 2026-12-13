@@ -202,8 +202,9 @@ func (s *Blobs) discardCandidate(ctx context.Context, ref BlobRef) error {
 }
 
 // Collect removes registered uploads that no current signed record references.
-// It requires byte deletion and metadata unregistration; a lister without both
-// is rejected rather than silently reporting success.
+// The policy must authorize owner inventory access. It also requires byte
+// deletion and metadata unregistration; a lister without both is rejected
+// rather than silently reporting success.
 func (s *Blobs) Collect(ctx context.Context, p Principal) (int, error) {
 	if s == nil || s.policy == nil || s.repo == nil {
 		return 0, ErrInvalid
@@ -211,10 +212,12 @@ func (s *Blobs) Collect(ctx context.Context, p Principal) (int, error) {
 	if p.Subject != s.did || p.Proof == "" {
 		return 0, ErrDenied
 	}
-	if owner, ok := s.policy.(BlobInventoryAuthorizer); ok {
-		if err := owner.AuthorizeBlobInventory(ctx, p, s.did, true); err != nil {
-			return 0, err
-		}
+	owner, ok := s.policy.(BlobInventoryAuthorizer)
+	if !ok {
+		return 0, ErrDenied
+	}
+	if err := owner.AuthorizeBlobInventory(ctx, p, s.did, true); err != nil {
+		return 0, err
 	}
 	return s.collect(ctx)
 }

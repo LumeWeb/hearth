@@ -472,3 +472,33 @@ func TestBlobReadsConcurrentWithWrites(t *testing.T) {
 	}
 	<-done
 }
+
+type policyWithoutInventory struct {
+	BlobPolicy
+}
+
+func TestBlobCollectRequiresInventoryAuthorization(t *testing.T) {
+	ctx := context.Background()
+	repo, service, _, objects, registry, _ := newBlobServiceFixture(t)
+	if _, err := repo.Initialize(ctx, "3jqfcqzm3fo2j"); err != nil {
+		t.Fatal(err)
+	}
+	owner := Principal{Subject: "did:example:alice", Proof: "live-owner"}
+	unused, err := service.Upload(ctx, owner, "image/png", bytes.NewReader([]byte("\x89PNG\r\n\x1a\nunused")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = service.SetGCGrace(0); err != nil {
+		t.Fatal(err)
+	}
+	service.policy = policyWithoutInventory{BlobPolicy: service.policy}
+	if _, err = service.Collect(ctx, owner); !errors.Is(err, ErrDenied) {
+		t.Fatalf("collection without inventory authorization: %v", err)
+	}
+	if _, err = objects.Get(ctx, "did:example:alice", unused.CID); err != nil {
+		t.Fatalf("unauthorized collection removed bytes: %v", err)
+	}
+	if _, err = registry.Lookup(ctx, "did:example:alice", unused.CID); err != nil {
+		t.Fatalf("unauthorized collection removed metadata: %v", err)
+	}
+}
