@@ -112,7 +112,7 @@ func TestPLCSigningConsumesExactOperatorCandidateAndRetainedRotationKey(t *testi
 	oldRaw, oldID := signedPLCTestOperation(t, key, old)
 	directory := &plcDirectoryFixture{did: did, raw: oldRaw, id: oldID}
 	owner := &lifecycleGrant{owner: true, published: true}
-	confirm := &operatorApproval{token: "secret-operator-challenge"}
+	confirm := &operatorApproval{token: "fixture-operator-challenge"}
 	service, err := NewPLCService(did, actor, directory, rotation, owner, confirm)
 	if err != nil {
 		t.Fatal(err)
@@ -124,7 +124,7 @@ func TestPLCSigningConsumesExactOperatorCandidateAndRetainedRotationKey(t *testi
 	if _, err = service.SignPLC(ctx, principal, json.RawMessage(`{"token":"wrong-token"}`)); !errors.Is(err, hearth.ErrDenied) || rotation.signs != 0 {
 		t.Fatalf("unconfirmed PLC operation signed: %v %d", err, rotation.signs)
 	}
-	signed, err := service.SignPLC(ctx, principal, json.RawMessage(`{"token":"secret-operator-challenge"}`))
+	signed, err := service.SignPLC(ctx, principal, json.RawMessage(`{"token":"fixture-operator-challenge"}`))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -148,7 +148,7 @@ func TestPLCSigningConsumesExactOperatorCandidateAndRetainedRotationKey(t *testi
 		t.Fatalf("independent rotation key did not sign candidate: %v", err)
 	}
 	owner.owner = false
-	if _, err = service.SignPLC(ctx, principal, json.RawMessage(`{"token":"secret-operator-challenge"}`)); !errors.Is(err, hearth.ErrDenied) {
+	if _, err = service.SignPLC(ctx, principal, json.RawMessage(`{"token":"fixture-operator-challenge"}`)); !errors.Is(err, hearth.ErrDenied) {
 		t.Fatalf("revoked owner signed PLC: %v", err)
 	}
 }

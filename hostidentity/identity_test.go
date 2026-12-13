@@ -103,7 +103,7 @@ func TestConfiguredIdentityCannotSubstitutePrivateOrTestEndpointForPublication(t
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, endpoint := range []string{"http://pds.example.com", "https://127.0.0.1", "https://localhost", "https://fixture.test", "https://alice:secret@pds.example.com"} {
+	for _, endpoint := range []string{"http://pds.example.com", "https://127.0.0.1", "https://localhost", "https://fixture.test", "https://alice:placeholder@pds.example.com"} {
 		bad := claim
 		bad.Endpoint = endpoint
 		if err = VerifyHostedIdentity(ctx, bad, raw, &resolvedHandle{actor: claim.DID}); !errors.Is(err, hearth.ErrInvalid) {

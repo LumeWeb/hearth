@@ -60,7 +60,15 @@ func TestPLCOperationCIDPreservesCompleteSignedModernAndLegacyShape(t *testing.T
 	if _, err = PLCOperationCID(duplicate); !errors.Is(err, hearth.ErrInvalid) {
 		t.Fatalf("duplicate PLC field: %v", err)
 	}
-	legacy, err := json.Marshal(map[string]any{"type": "create", "signingKey": public.DIDKey(), "recoveryKey": public.DIDKey(), "handle": "alice.example.com", "service": "pds.example.com", "prev": nil, "sig": modern.Sig})
+	recovery, err := atcrypto.GeneratePrivateKeyK256()
+	if err != nil {
+		t.Fatal(err)
+	}
+	recoveryPublic, err := recovery.PublicKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	legacy, err := json.Marshal(map[string]any{"type": "create", "signingKey": public.DIDKey(), "recoveryKey": recoveryPublic.DIDKey(), "handle": "alice.example.com", "service": "pds.example.com", "prev": nil, "sig": modern.Sig})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -69,7 +77,7 @@ func TestPLCOperationCIDPreservesCompleteSignedModernAndLegacyShape(t *testing.T
 		t.Fatalf("legacy signed operation lost original shape: %s %v", legacyID, err)
 	}
 	keys, err := PLCRotationKeys(legacy)
-	if err != nil || len(keys) != 1 || keys[0] != public.DIDKey() {
+	if err != nil || len(keys) != 2 || keys[0] != recoveryPublic.DIDKey() || keys[1] != public.DIDKey() {
 		t.Fatalf("legacy rotation authority: %v %v", keys, err)
 	}
 }
