@@ -389,20 +389,28 @@ func (r *Repository) Apply(ctx context.Context, input Mutation) (MutationResult,
 		if fullErr != nil {
 			return MutationResult{}, fullErr
 		}
-		full.Head = next.Head
-		for _, change := range changes {
-			if change.After.Defined() {
-				full.Records[change.Path] = change.After
-			} else {
-				delete(full.Records, change.Path)
+		if full.Records == nil {
+			full.Records = make(map[string]cid.Cid)
+			if fullErr = tree.WriteToMap(full.Records); fullErr != nil {
+				return MutationResult{}, fullErr
+			}
+		} else {
+			for _, change := range changes {
+				if change.After.Defined() {
+					full.Records[change.Path] = change.After
+				} else {
+					delete(full.Records, change.Path)
+				}
 			}
 		}
+		full.Head = next.Head
 		full.Delta = false
 		acceptSnapshot = full
 		accept = func() error { return r.authority.Accept(ctx, current.Head.Commit, acceptSnapshot, intent, token) }
 	}
 	if err = accept(); err != nil {
-		if _, lookup := r.authority.Accepted(context.WithoutCancel(ctx), token.ID); lookup == nil {
+		_, lookupErr := r.authority.Accepted(context.WithoutCancel(ctx), token.ID)
+		if lookupErr == nil {
 			committed = true
 			accepted = true
 			if flushErr := tracker.flush(context.WithoutCancel(ctx)); flushErr == nil {
@@ -415,6 +423,16 @@ func (r *Repository) Apply(ctx context.Context, input Mutation) (MutationResult,
 					r.updateSelectionIndex(ctx, current, next, selectionOld, oldPathNodes, nodes, selectionNew)
 				}
 			}
+		} else if !errors.Is(lookupErr, ErrNotFound) {
+			// The authority may have committed before the reply or recovery
+			// lookup failed. Retain staged bytes; deleting them can corrupt an
+			// accepted head. The accepted head is unknown, so force the next
+			// read to rebuild its caches.
+			committed = true
+			_ = tracker.flush(context.WithoutCancel(ctx))
+			r.tree = nil
+			r.treeHead = cid.Undef
+			r.invalidateSelection()
 		}
 		return MutationResult{}, err
 	}

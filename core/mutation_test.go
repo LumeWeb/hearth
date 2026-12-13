@@ -211,3 +211,85 @@ func TestApplyReturnsFullSnapshotForAuthorityWithoutDeltaContract(t *testing.T) 
 		t.Fatalf("fallback returned delta snapshot: %+v", out.Snapshot)
 	}
 }
+
+type headOnlyActor struct{ Authority }
+
+func (a headOnlyActor) Current(ctx context.Context) (Snapshot, error) {
+	snapshot, err := a.Authority.Current(ctx)
+	snapshot.Records = nil
+	return snapshot, err
+}
+
+func TestApplyRebuildsFullFallbackWithoutRecordMap(t *testing.T) {
+	ctx := context.Background()
+	_, blocks, actor, signer := newSignedFixture(t)
+	repo, err := NewRepository("did:example:alice", blocks, headOnlyActor{actor}, signer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = repo.Initialize(ctx, "3jqfcqzm3fo2j"); err != nil {
+		t.Fatal(err)
+	}
+	out, err := repo.Apply(ctx, Mutation{ID: "head-only-fallback", Rev: "3jqfcqzm3fo2k", Writes: []Write{{Action: CreateRecord, Path: "app.bsky.feed.post/3jqfcqzm3fo2k", Record: postRecord("full")}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out.Snapshot.Delta || len(out.Snapshot.Records) != 1 {
+		t.Fatalf("head-only fallback returned incomplete snapshot: %+v", out.Snapshot)
+	}
+}
+
+type transientLookupActor struct {
+	Authority
+	armed        bool
+	lookupFailed bool
+}
+
+func (a *transientLookupActor) Accept(ctx context.Context, expected cid.Cid, next Snapshot, intent Intent, token RequestToken) error {
+	if err := a.Authority.Accept(ctx, expected, next, intent, token); err != nil {
+		return err
+	}
+	if a.armed {
+		a.lookupFailed = true
+		return errors.New("accept reply lost")
+	}
+	return nil
+}
+
+func (a *transientLookupActor) Accepted(ctx context.Context, id string) (Receipt, error) {
+	if a.lookupFailed {
+		return Receipt{}, errors.New("recovery lookup unavailable")
+	}
+	return a.Authority.Accepted(ctx, id)
+}
+
+func TestAmbiguousAcceptanceLookupRetainsStagedBlocks(t *testing.T) {
+	ctx := context.Background()
+	_, blocks, actor, signer := newSignedFixture(t)
+	authority := &transientLookupActor{Authority: actor}
+	repo, err := NewRepository("did:example:alice", blocks, authority, signer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	initial, err := repo.Initialize(ctx, "3jqfcqzm3fo2j")
+	if err != nil {
+		t.Fatal(err)
+	}
+	authority.armed = true
+	blocks.mu.Lock()
+	before := len(blocks.data)
+	blocks.mu.Unlock()
+	if _, err = repo.Apply(ctx, Mutation{ID: "ambiguous-lookup", Rev: "3jqfcqzm3fo2k", Writes: []Write{{Action: CreateRecord, Path: "app.bsky.feed.post/3jqfcqzm3fo2k", Record: postRecord("retained")}}}); err == nil {
+		t.Fatal("ambiguous acceptance returned success")
+	}
+	blocks.mu.Lock()
+	after := len(blocks.data)
+	blocks.mu.Unlock()
+	if after <= before {
+		t.Fatalf("ambiguous acceptance discarded staged blocks: before=%d after=%d err=%v", before, after, err)
+	}
+	current, err := actor.Current(ctx)
+	if err != nil || current.Head == initial.Head {
+		t.Fatalf("accepted mutation did not advance actor: head=%s err=%v", current.Head, err)
+	}
+}

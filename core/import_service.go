@@ -294,21 +294,32 @@ func (s *ImportService) Import(ctx context.Context, p Principal, in ImportInput)
 	}
 	accepted, err := s.accept.CommitImport(ctx, candidate)
 	if err != nil {
-		if stored, lookup := s.accept.AcceptedImport(context.WithoutCancel(ctx), in.ID); lookup == nil && stored.Validate() == nil {
+		stored, lookupErr := s.accept.AcceptedImport(context.WithoutCancel(ctx), in.ID)
+		if lookupErr == nil {
 			committed = true
-			if flushErr := tracker.flush(context.WithoutCancel(ctx)); flushErr == nil {
+			if stored.Validate() != nil {
+				_ = tracker.flush(context.WithoutCancel(ctx))
+				s.repo.invalidateSelection()
+			} else if flushErr := tracker.flush(context.WithoutCancel(ctx)); flushErr == nil {
 				if index, buildErr := s.repo.buildBlobIndex(context.WithoutCancel(ctx), stored.Snapshot); buildErr == nil {
 					s.repo.storeBlobIndex(stored.Snapshot.Head.Commit, stored.Snapshot.Head.Rev.Integer(), index)
 				}
 				s.repo.setSelectionCIDs(stored.Snapshot, nil, source.Nodes)
 			}
+		} else if !errors.Is(lookupErr, ErrNotFound) {
+			committed = true
+			_ = tracker.flush(context.WithoutCancel(ctx))
+			s.repo.invalidateSelection()
 		}
 		return ImportReceipt{}, fmt.Errorf("import acceptance: %w", err)
 	}
+	committed = true
 	if accepted.Validate() != nil || accepted.Token != token || accepted.Snapshot.Head != next.Head {
+		if flushErr := tracker.flush(context.WithoutCancel(ctx)); flushErr != nil {
+			return ImportReceipt{}, flushErr
+		}
 		return ImportReceipt{}, ErrInvalid
 	}
-	committed = true
 	if err = tracker.flush(context.WithoutCancel(ctx)); err != nil {
 		return ImportReceipt{}, err
 	}

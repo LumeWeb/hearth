@@ -39,16 +39,18 @@ type Repository struct {
 	blobObjects  BlobObjects
 	blobRegistry BlobRegistry
 
-	blockMu    *sync.Mutex
-	blobOpMu   sync.Mutex
-	tree       *mst.Tree
-	treeHead   cid.Cid
-	cacheMu    sync.Mutex
-	cacheHead  cid.Cid
-	cacheRev   uint64
-	cacheIndex *selectionIndex
-	limitsMu   sync.RWMutex
-	limits     Limits
+	blockMu         *sync.Mutex
+	blobOpMu        sync.Mutex
+	tree            *mst.Tree
+	treeHead        cid.Cid
+	cacheMu         sync.Mutex
+	cacheHead       cid.Cid
+	cacheRev        uint64
+	cacheIndex      *selectionIndex
+	cacheStaleHead  cid.Cid
+	cacheStaleIndex *selectionIndex
+	limitsMu        sync.RWMutex
+	limits          Limits
 
 	blobMu    sync.Mutex
 	blobHead  cid.Cid
@@ -335,12 +337,17 @@ func (r *Repository) initialize(ctx context.Context, rev syntax.TID, prepared Pr
 		err = r.authority.Accept(ctx, cid.Undef, next, intent, token)
 	}
 	if err != nil {
-		if _, lookup := r.authority.Accepted(context.WithoutCancel(ctx), token.ID); lookup == nil {
+		_, lookupErr := r.authority.Accepted(context.WithoutCancel(ctx), token.ID)
+		if lookupErr == nil {
 			committed = true
 			if flushErr := tracker.flush(context.WithoutCancel(ctx)); flushErr == nil {
 				r.resetBlobIndex(next.Head.Commit, next.Head.Rev.Integer())
 				r.setSelectionIndex(next, nodes)
 			}
+		} else if !errors.Is(lookupErr, ErrNotFound) {
+			committed = true
+			_ = tracker.flush(context.WithoutCancel(ctx))
+			r.invalidateSelection()
 		}
 		return Snapshot{}, fmt.Errorf("genesis acceptance: %w", err)
 	}

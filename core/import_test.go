@@ -14,8 +14,9 @@ import (
 
 type importFixtureActor struct {
 	*testActor
-	imports map[string]ImportReceipt
-	lose    bool
+	imports        map[string]ImportReceipt
+	lose           bool
+	corruptReceipt bool
 }
 
 func (a *importFixtureActor) AcceptedImport(_ context.Context, id string) (ImportReceipt, error) {
@@ -49,7 +50,11 @@ func (a *importFixtureActor) CommitImport(_ context.Context, p PreparedImport) (
 	if a.lose {
 		return ImportReceipt{}, errors.New("commit reply lost")
 	}
-	return receipt.Clone(), nil
+	stored := receipt.Clone()
+	if a.corruptReceipt {
+		stored.Token.ID = ""
+	}
+	return stored, nil
 }
 
 func (a *importFixtureActor) ActivateImported(_ context.Context, p PreparedActivation) error {
@@ -286,5 +291,57 @@ func TestAmbiguousImportFlushesOverlayWithoutDelete(t *testing.T) {
 	}
 	if _, err = dest.Export(ctx); err != nil {
 		t.Fatalf("accepted ambiguous import export: %v", err)
+	}
+}
+
+func TestInvalidImportReceiptRetainsAcceptedBlocks(t *testing.T) {
+	ctx := context.Background()
+	source, _, _, sourceSigner := newSignedFixture(t)
+	if _, err := source.Initialize(ctx, "3jqfcqzm3fo2j"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := source.Apply(ctx, Mutation{ID: "invalid-receipt-source", Rev: "3jqfcqzm3fo2k", Writes: []Write{{Action: CreateRecord, Path: "app.bsky.feed.post/3jqfcqzm3fo2k", Record: postRecord("source")}}}); err != nil {
+		t.Fatal(err)
+	}
+	archive, err := source.Export(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	destKey, err := atcrypto.GeneratePrivateKeyK256()
+	if err != nil {
+		t.Fatal(err)
+	}
+	blocks := &testBlocks{}
+	actor := &importFixtureActor{testActor: &testActor{}, corruptReceipt: true}
+	dest, err := NewRepository("did:example:alice", blocks, actor, testSigner{key: destKey})
+	if err != nil {
+		t.Fatal(err)
+	}
+	first, err := dest.Initialize(ctx, "3jqfcqzm3fo2j")
+	if err != nil {
+		t.Fatal(err)
+	}
+	actor.mu.Lock()
+	actor.phase = AccountPrepared
+	actor.mu.Unlock()
+	service, err := NewImportService(dest, &importGrant{allow: true}, &trustedSource{signer: sourceSigner, allow: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	blocks.mu.Lock()
+	before := len(blocks.data)
+	blocks.mu.Unlock()
+	input := ImportInput{ID: "invalid-receipt", ExpectedHead: first.Head.Commit, ContentLength: int64(len(archive)), CAR: bytes.NewReader(archive)}
+	if _, err = service.Import(ctx, Principal{Subject: "did:example:alice", Proof: "owner"}, input); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("invalid receipt result: %v", err)
+	}
+	blocks.mu.Lock()
+	after := len(blocks.data)
+	blocks.mu.Unlock()
+	if after <= before {
+		t.Fatalf("invalid receipt discarded accepted blocks: before=%d after=%d", before, after)
+	}
+	if _, err = dest.GetRecord(ctx, "app.bsky.feed.post/3jqfcqzm3fo2k"); err != nil {
+		t.Fatalf("accepted import bytes missing after invalid receipt: %v", err)
 	}
 }
