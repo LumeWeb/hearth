@@ -121,6 +121,74 @@ func TestStaleSelectionReadDoesNotRegressCache(t *testing.T) {
 	}
 }
 
+func TestSelectionReadCachesStaleSnapshot(t *testing.T) {
+	ctx := context.Background()
+	_, blocks, actor, signer := newSignedFixture(t)
+	counting := &countingBlocks{Blocks: blocks}
+	repo, err := NewRepository("did:example:alice", counting, actor, signer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = repo.Initialize(ctx, "3jqfcqzm3fo2j"); err != nil {
+		t.Fatal(err)
+	}
+	first, err := repo.Apply(ctx, Mutation{ID: "stale-first", Rev: "3jqfcqzm3fo2k", Writes: []Write{{Action: CreateRecord, Path: "app.bsky.feed.post/3jqfcqzm3fo2k", Record: postRecord("old")}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	old, err := actor.Current(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = repo.Apply(ctx, Mutation{ID: "stale-second", Rev: "3jqfcqzm3fo2l", Writes: []Write{{Action: CreateRecord, Path: "app.bsky.feed.post/3jqfcqzm3fo2l", Record: postRecord("new")}}}); err != nil {
+		t.Fatal(err)
+	}
+	id := first.Results[0].CID
+	if _, err = repo.buildSelectionIndex(ctx, old); err != nil {
+		t.Fatal(err)
+	}
+	oneBuild := counting.gets.Load()
+	counting.gets.Store(0)
+	for i := 0; i < 3; i++ {
+		found, err := repo.selectionHas(ctx, old, id)
+		if err != nil || !found {
+			t.Fatalf("stale selection lookup %d: found=%v err=%v", i, found, err)
+		}
+	}
+	gets := counting.gets.Load()
+	if gets > oneBuild {
+		t.Fatalf("stale selection rebuilt its index: gets=%d one build=%d", gets, oneBuild)
+	}
+}
+
+func TestSelectionIndexCountsSharedRecordCIDs(t *testing.T) {
+	ctx := context.Background()
+	repo, _, _, _ := newSignedFixture(t)
+	if _, err := repo.Initialize(ctx, "3jqfcqzm3fo2j"); err != nil {
+		t.Fatal(err)
+	}
+	shared := postRecord("shared")
+	paths := []string{"app.bsky.feed.post/3jqfcqzm3fo2k", "app.bsky.feed.post/3jqfcqzm3fo2l", "app.bsky.feed.post/3jqfcqzm3fo2m"}
+	writes := make([]Write, 0, len(paths))
+	for _, path := range paths {
+		writes = append(writes, Write{Action: CreateRecord, Path: path, Record: shared})
+	}
+	created, err := repo.Apply(ctx, Mutation{ID: "shared-create", Rev: "3jqfcqzm3fo2n", Writes: writes})
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := created.Results[0].CID
+	if _, err = repo.Apply(ctx, Mutation{ID: "shared-delete", Rev: "3jqfcqzm3fo2p", Writes: []Write{{Action: DeleteRecord, Path: paths[0]}}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = repo.Apply(ctx, Mutation{ID: "shared-update", Rev: "3jqfcqzm3fo2q", Writes: []Write{{Action: UpdateRecord, Path: paths[1], Record: postRecord("changed")}}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = repo.GetBlocks(ctx, []cid.Cid{id}); err != nil {
+		t.Fatalf("shared record block lost after partial removal: %v", err)
+	}
+}
+
 func TestSelectionReadOnSecondHandleAdvancesCache(t *testing.T) {
 	ctx := context.Background()
 	writer, blocks, actor, signer := newSignedFixture(t)

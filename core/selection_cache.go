@@ -36,14 +36,16 @@ func (r *Repository) setSelectionIndex(selected Snapshot, nodes map[string][]byt
 	r.cacheHead = selected.Head.Commit
 	r.cacheRev = selected.Head.Rev.Integer()
 	r.cacheIndex = index
+	r.cacheStaleHead = cid.Undef
+	r.cacheStaleIndex = nil
 	r.cacheMu.Unlock()
 }
 
-// treeRecordIDs returns every value CID in the in-memory MST. Delete merges can
+// treeRecordIDs counts value CIDs in the in-memory MST. Delete merges can
 // change paths without a clean delta, so the selection cache rebuilds only in
-// that rarer case.
-func treeRecordIDs(tree *mst.Tree) map[string]bool {
-	ids := map[string]bool{}
+// that rarer case. Counts preserve records that share one value CID.
+func treeRecordIDs(tree *mst.Tree) map[string]int {
+	ids := map[string]int{}
 	if tree == nil {
 		return ids
 	}
@@ -56,7 +58,7 @@ func treeRecordIDs(tree *mst.Tree) map[string]bool {
 		seen[n] = true
 		for _, entry := range n.Entries {
 			if entry.Value != nil && entry.Value.Defined() {
-				ids[entry.Value.KeyString()] = true
+				ids[entry.Value.KeyString()]++
 			}
 			if entry.Child != nil {
 				walk(entry.Child)
@@ -110,8 +112,8 @@ func (r *Repository) setSelectionCIDs(selected Snapshot, tree *mst.Tree, nodes m
 		nodes:   make(map[string]bool, len(nodes)),
 	}
 	if tree != nil {
-		for key := range treeRecordIDs(tree) {
-			index.records[key]++
+		for key, count := range treeRecordIDs(tree) {
+			index.records[key] += count
 		}
 	} else {
 		for _, id := range selected.Records {
@@ -125,6 +127,8 @@ func (r *Repository) setSelectionCIDs(selected Snapshot, tree *mst.Tree, nodes m
 	r.cacheHead = selected.Head.Commit
 	r.cacheRev = selected.Head.Rev.Integer()
 	r.cacheIndex = index
+	r.cacheStaleHead = cid.Undef
+	r.cacheStaleIndex = nil
 	r.cacheMu.Unlock()
 }
 
@@ -171,6 +175,8 @@ func (r *Repository) updateSelectionIndex(ctx context.Context, current, selected
 	}
 	r.cacheHead = selected.Head.Commit
 	r.cacheRev = selected.Head.Rev.Integer()
+	r.cacheStaleHead = cid.Undef
+	r.cacheStaleIndex = nil
 	r.cacheMu.Unlock()
 }
 
@@ -178,6 +184,11 @@ func (r *Repository) selectionHas(ctx context.Context, selected Snapshot, id cid
 	r.cacheMu.Lock()
 	if r.cacheHead.Equals(selected.Head.Commit) && r.cacheIndex != nil {
 		found := r.cacheIndex.records[id.KeyString()] > 0 || r.cacheIndex.nodes[id.KeyString()]
+		r.cacheMu.Unlock()
+		return found, nil
+	}
+	if r.cacheStaleHead.Equals(selected.Head.Commit) && r.cacheStaleIndex != nil {
+		found := r.cacheStaleIndex.records[id.KeyString()] > 0 || r.cacheStaleIndex.nodes[id.KeyString()]
 		r.cacheMu.Unlock()
 		return found, nil
 	}
@@ -198,6 +209,11 @@ func (r *Repository) selectionHas(ctx context.Context, selected Snapshot, id cid
 		r.cacheHead = selected.Head.Commit
 		r.cacheRev = selected.Head.Rev.Integer()
 		r.cacheIndex = index
+		r.cacheStaleHead = cid.Undef
+		r.cacheStaleIndex = nil
+	} else {
+		r.cacheStaleHead = selected.Head.Commit
+		r.cacheStaleIndex = index
 	}
 	found := index.records[id.KeyString()] > 0 || index.nodes[id.KeyString()]
 	r.cacheMu.Unlock()
@@ -209,6 +225,8 @@ func (r *Repository) invalidateSelection() {
 	r.cacheHead = cid.Undef
 	r.cacheRev = 0
 	r.cacheIndex = nil
+	r.cacheStaleHead = cid.Undef
+	r.cacheStaleIndex = nil
 	r.cacheMu.Unlock()
 }
 
