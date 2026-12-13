@@ -47,9 +47,6 @@ func (i *blobIndex) add(path string, refs []BlobRef) error {
 	if i.byRef == nil {
 		i.byRef = make(map[string]map[string]BlobRef)
 	}
-	if _, found := i.byPath[path]; found {
-		i.remove(path)
-	}
 	entries := make(map[string]BlobRef, len(refs))
 	for _, ref := range refs {
 		key := ref.CID.KeyString()
@@ -59,9 +56,25 @@ func (i *blobIndex) add(path string, refs []BlobRef) error {
 		entries[key] = ref
 		prior, found := i.byCID[key]
 		if !found || path < prior.Path {
-			i.byCID[key] = blobAssociation{Ref: ref, Path: path}
-		} else if prior.Ref != ref {
+			continue
+		}
+		if prior.Path == path {
+			if prior.Ref != ref {
+				return ErrInvalid
+			}
+			continue
+		}
+		if prior.Ref != ref {
 			return ErrInvalid
+		}
+	}
+	if _, found := i.byPath[path]; found {
+		i.remove(path)
+	}
+	for key, ref := range entries {
+		prior, found := i.byCID[key]
+		if !found || path < prior.Path {
+			i.byCID[key] = blobAssociation{Ref: ref, Path: path}
 		}
 		paths := i.byRef[key]
 		if paths == nil {
