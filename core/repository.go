@@ -348,7 +348,7 @@ func (r *Repository) initialize(ctx context.Context, rev syntax.TID, prepared Pr
 			committed = true
 			r.invalidateSelection()
 			if flushErr := tracker.flush(context.WithoutCancel(ctx)); flushErr != nil {
-				return Snapshot{}, flushErr
+				return Snapshot{}, errors.Join(fmt.Errorf("genesis acceptance: %w", err), flushErr)
 			}
 		}
 		return Snapshot{}, fmt.Errorf("genesis acceptance: %w", err)

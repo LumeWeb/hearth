@@ -433,7 +433,7 @@ func (r *Repository) Apply(ctx context.Context, input Mutation) (MutationResult,
 			r.treeHead = cid.Undef
 			r.invalidateSelection()
 			if flushErr := tracker.flush(context.WithoutCancel(ctx)); flushErr != nil {
-				return MutationResult{}, flushErr
+				return MutationResult{}, errors.Join(err, flushErr)
 			}
 		}
 		return MutationResult{}, err

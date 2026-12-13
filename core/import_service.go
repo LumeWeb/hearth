@@ -312,7 +312,7 @@ func (s *ImportService) Import(ctx context.Context, p Principal, in ImportInput)
 			committed = true
 			s.repo.invalidateSelection()
 			if flushErr := tracker.flush(context.WithoutCancel(ctx)); flushErr != nil {
-				return ImportReceipt{}, flushErr
+				return ImportReceipt{}, errors.Join(err, flushErr)
 			}
 		}
 		return ImportReceipt{}, fmt.Errorf("import acceptance: %w", err)
