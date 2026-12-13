@@ -39,9 +39,10 @@ func (b *registeredBytes) Get(_ context.Context, actor syntax.DID, id cid.Cid) (
 }
 
 type registeredMetadata struct {
-	mu         sync.Mutex
-	refs       map[string]BlobRef
-	generation uint64
+	mu             sync.Mutex
+	refs           map[string]BlobRef
+	generation     uint64
+	generationText string
 }
 
 func (m *registeredMetadata) Register(_ context.Context, actor syntax.DID, ref BlobRef) error {
@@ -217,6 +218,9 @@ func (m *registeredMetadata) Unregister(_ context.Context, actor syntax.DID, id 
 func (m *registeredMetadata) BlobGeneration(context.Context, syntax.DID) (string, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if m.generationText != "" {
+		return m.generationText, nil
+	}
 	return strconv.FormatUint(m.generation, 10), nil
 }
 

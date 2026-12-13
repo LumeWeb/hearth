@@ -143,13 +143,10 @@ func (s *Blobs) List(ctx context.Context, p Principal, missing bool, limit int, 
 			}
 		}
 	}
-	generationData, err := json.Marshal(struct {
-		Head     cid.Cid
-		Registry json.RawMessage
-	}{selected.Head.Commit, registryGeneration})
-	if err != nil {
-		return BlobPage{}, err
-	}
+	generationData := make([]byte, 0, len(selected.Head.Commit.String())+1+len(registryGeneration))
+	generationData = append(generationData, selected.Head.Commit.String()...)
+	generationData = append(generationData, 0)
+	generationData = append(generationData, registryGeneration...)
 	digest := sha256.Sum256(generationData)
 	generation := hex.EncodeToString(digest[:])
 	start := 0

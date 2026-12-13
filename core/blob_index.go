@@ -13,15 +13,20 @@ type blobAssociation struct {
 	Path string
 }
 
-// blobIndex is maintained incrementally from accepted writes. byPath makes
-// removal correct when the same blob is referenced from more than one record.
+// blobIndex is maintained incrementally from accepted writes. byRef keeps
+// removal proportional to the paths that reference one blob.
 type blobIndex struct {
 	byCID  map[string]blobAssociation
 	byPath map[string]map[string]BlobRef
+	byRef  map[string]map[string]BlobRef
 }
 
 func newBlobIndex() *blobIndex {
-	return &blobIndex{byCID: make(map[string]blobAssociation), byPath: make(map[string]map[string]BlobRef)}
+	return &blobIndex{
+		byCID:  make(map[string]blobAssociation),
+		byPath: make(map[string]map[string]BlobRef),
+		byRef:  make(map[string]map[string]BlobRef),
+	}
 }
 
 func (i *blobIndex) lookup(id cid.Cid) (BlobRef, bool) {
@@ -39,6 +44,12 @@ func (i *blobIndex) add(path string, refs []BlobRef) error {
 	if i.byCID == nil {
 		i.byCID = make(map[string]blobAssociation)
 	}
+	if i.byRef == nil {
+		i.byRef = make(map[string]map[string]BlobRef)
+	}
+	if _, found := i.byPath[path]; found {
+		i.remove(path)
+	}
 	entries := make(map[string]BlobRef, len(refs))
 	for _, ref := range refs {
 		key := ref.CID.KeyString()
@@ -52,6 +63,12 @@ func (i *blobIndex) add(path string, refs []BlobRef) error {
 		} else if prior.Ref != ref {
 			return ErrInvalid
 		}
+		paths := i.byRef[key]
+		if paths == nil {
+			paths = make(map[string]BlobRef)
+			i.byRef[key] = paths
+		}
+		paths[path] = ref
 	}
 	i.byPath[path] = entries
 	return nil
@@ -64,18 +81,25 @@ func (i *blobIndex) remove(path string) {
 	}
 	delete(i.byPath, path)
 	for key := range entries {
+		paths := i.byRef[key]
+		if paths == nil {
+			delete(i.byCID, key)
+			continue
+		}
+		delete(paths, path)
+		if len(paths) == 0 {
+			delete(i.byRef, key)
+			delete(i.byCID, key)
+			continue
+		}
 		replacement := ""
 		var ref BlobRef
-		for other, otherEntries := range i.byPath {
-			if candidate, ok := otherEntries[key]; ok && (replacement == "" || other < replacement) {
+		for other, candidate := range paths {
+			if replacement == "" || other < replacement {
 				replacement, ref = other, candidate
 			}
 		}
-		if replacement == "" {
-			delete(i.byCID, key)
-		} else {
-			i.byCID[key] = blobAssociation{Ref: ref, Path: replacement}
-		}
+		i.byCID[key] = blobAssociation{Ref: ref, Path: replacement}
 	}
 }
 
@@ -232,6 +256,7 @@ func (r *Repository) resetBlobIndex(head cid.Cid, rev uint64) {
 	r.blobHead = head
 	r.blobRev = rev
 	r.blobIndex = newBlobIndex()
+	r.blobRows = nil
 	r.blobMu.Unlock()
 }
 
