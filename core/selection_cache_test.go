@@ -1,0 +1,148 @@
+package core
+
+import (
+	"context"
+	"testing"
+
+	"github.com/bluesky-social/indigo/atproto/syntax"
+	"github.com/ipfs/go-cid"
+)
+
+func TestCanceledSelectionFallbackInvalidatesInsteadOfPartialIndex(t *testing.T) {
+	ctx := context.Background()
+	repo, _, _, _ := newSignedFixture(t)
+	if _, err := repo.Initialize(ctx, "3jqfcqzm3fo2j"); err != nil {
+		t.Fatal(err)
+	}
+	current, err := repo.currentSigned(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	repo.cacheMu.Lock()
+	repo.cacheHead = cid.Undef
+	repo.cacheIndex = &selectionIndex{records: map[string]int{}, nodes: map[string]bool{}}
+	repo.cacheMu.Unlock()
+	canceled, cancel := context.WithCancel(ctx)
+	cancel()
+	repo.updateSelectionIndex(canceled, current, current, nil, nil, nil, nil)
+	repo.cacheMu.Lock()
+	index := repo.cacheIndex
+	repo.cacheMu.Unlock()
+	if index != nil {
+		t.Fatalf("canceled fallback kept partial selection index: nodes=%d records=%d", len(index.nodes), len(index.records))
+	}
+}
+
+func TestDeleteMergeKeepsSelectionIndexExact(t *testing.T) {
+	ctx := context.Background()
+	repo, _, _, _ := newSignedFixture(t)
+	if _, err := repo.Initialize(ctx, "3jqfcqzm3fo2j"); err != nil {
+		t.Fatal(err)
+	}
+	paths := fillRepo(t, repo, 120)
+	head, err := repo.Head(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rev := syntax.NewTIDFromInteger(head.Rev.Integer() + 1000)
+	if _, err = repo.Apply(ctx, Mutation{ID: "delete-merge", Rev: rev, Writes: []Write{{Action: DeleteRecord, Path: paths[60]}}}); err != nil {
+		t.Fatal(err)
+	}
+	current, err := repo.currentSigned(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	image, err := repo.loadTreeImage(ctx, current.Head.Data, current.Records, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := make(map[string]bool, len(image.nodeIDs))
+	for _, id := range image.nodeIDs {
+		want[id.KeyString()] = true
+	}
+	repo.cacheMu.Lock()
+	got := make(map[string]bool, len(repo.cacheIndex.nodes))
+	for key := range repo.cacheIndex.nodes {
+		got[key] = true
+	}
+	repo.cacheMu.Unlock()
+	for key := range got {
+		if !want[key] {
+			t.Fatalf("stale selected MST node after delete merge: %s", key)
+		}
+	}
+	for key := range want {
+		if !got[key] {
+			t.Fatalf("missing selected MST node after delete merge: %s", key)
+		}
+	}
+}
+
+func TestStaleSelectionReadDoesNotRegressCache(t *testing.T) {
+	ctx := context.Background()
+	repo, _, _, _ := newSignedFixture(t)
+	if _, err := repo.Initialize(ctx, "3jqfcqzm3fo2j"); err != nil {
+		t.Fatal(err)
+	}
+	fillRepo(t, repo, 50)
+	old, err := repo.currentSigned(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	head, err := repo.Head(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rev := syntax.NewTIDFromInteger(head.Rev.Integer() + 1000)
+	if _, err = repo.Apply(ctx, Mutation{ID: "advance-cache", Rev: rev, Writes: []Write{{Action: CreateRecord, Path: "app.bsky.feed.post/" + rev.String(), Record: postRecord("new")}}}); err != nil {
+		t.Fatal(err)
+	}
+	current, err := repo.currentSigned(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = repo.currentSelection(ctx, old); err != nil {
+		t.Fatal(err)
+	}
+	repo.cacheMu.Lock()
+	headCID, headRev := repo.cacheHead, repo.cacheRev
+	repo.cacheMu.Unlock()
+	if !headCID.Equals(current.Head.Commit) || headRev != current.Head.Rev.Integer() {
+		t.Fatalf("stale selection read regressed cache: head=%s rev=%d want=%s rev=%d", headCID, headRev, current.Head.Commit, current.Head.Rev.Integer())
+	}
+	if _, err = repo.currentBlobs(ctx, old); err != nil {
+		t.Fatal(err)
+	}
+	repo.blobMu.Lock()
+	blobHead, blobRev := repo.blobHead, repo.blobRev
+	repo.blobMu.Unlock()
+	if !blobHead.Equals(current.Head.Commit) || blobRev != current.Head.Rev.Integer() {
+		t.Fatalf("stale blob read regressed cache: head=%s rev=%d want=%s rev=%d", blobHead, blobRev, current.Head.Commit, current.Head.Rev.Integer())
+	}
+}
+
+func TestSelectionReadOnSecondHandleAdvancesCache(t *testing.T) {
+	ctx := context.Background()
+	writer, blocks, actor, signer := newSignedFixture(t)
+	if _, err := writer.Initialize(ctx, "3jqfcqzm3fo2j"); err != nil {
+		t.Fatal(err)
+	}
+	fillRepo(t, writer, 80)
+	head, err := writer.Head(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reader, err := NewRepository("did:example:alice", blocks, actor, signer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = reader.GetBlocks(ctx, []cid.Cid{head.Data}); err != nil {
+		t.Fatal(err)
+	}
+	reader.cacheMu.Lock()
+	gotHead, gotRev := reader.cacheHead, reader.cacheRev
+	reader.cacheMu.Unlock()
+	if !gotHead.Equals(head.Commit) || gotRev != head.Rev.Integer() {
+		t.Fatalf("second handle kept stale cache: head=%s rev=%d want=%s rev=%d", gotHead, gotRev, head.Commit, head.Rev.Integer())
+	}
+}
