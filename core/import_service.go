@@ -298,8 +298,10 @@ func (s *ImportService) Import(ctx context.Context, p Principal, in ImportInput)
 		if lookupErr == nil {
 			committed = true
 			if stored.Validate() != nil {
-				_ = tracker.flush(context.WithoutCancel(ctx))
 				s.repo.invalidateSelection()
+				if flushErr := tracker.flush(context.WithoutCancel(ctx)); flushErr != nil {
+					return ImportReceipt{}, flushErr
+				}
 			} else if flushErr := tracker.flush(context.WithoutCancel(ctx)); flushErr == nil {
 				if index, buildErr := s.repo.buildBlobIndex(context.WithoutCancel(ctx), stored.Snapshot); buildErr == nil {
 					s.repo.storeBlobIndex(stored.Snapshot.Head.Commit, stored.Snapshot.Head.Rev.Integer(), index)
@@ -308,8 +310,10 @@ func (s *ImportService) Import(ctx context.Context, p Principal, in ImportInput)
 			}
 		} else if !errors.Is(lookupErr, ErrNotFound) {
 			committed = true
-			_ = tracker.flush(context.WithoutCancel(ctx))
 			s.repo.invalidateSelection()
+			if flushErr := tracker.flush(context.WithoutCancel(ctx)); flushErr != nil {
+				return ImportReceipt{}, flushErr
+			}
 		}
 		return ImportReceipt{}, fmt.Errorf("import acceptance: %w", err)
 	}

@@ -346,8 +346,10 @@ func (r *Repository) initialize(ctx context.Context, rev syntax.TID, prepared Pr
 			}
 		} else if !errors.Is(lookupErr, ErrNotFound) {
 			committed = true
-			_ = tracker.flush(context.WithoutCancel(ctx))
 			r.invalidateSelection()
+			if flushErr := tracker.flush(context.WithoutCancel(ctx)); flushErr != nil {
+				return Snapshot{}, flushErr
+			}
 		}
 		return Snapshot{}, fmt.Errorf("genesis acceptance: %w", err)
 	}

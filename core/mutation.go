@@ -429,10 +429,12 @@ func (r *Repository) Apply(ctx context.Context, input Mutation) (MutationResult,
 			// accepted head. The accepted head is unknown, so force the next
 			// read to rebuild its caches.
 			committed = true
-			_ = tracker.flush(context.WithoutCancel(ctx))
 			r.tree = nil
 			r.treeHead = cid.Undef
 			r.invalidateSelection()
+			if flushErr := tracker.flush(context.WithoutCancel(ctx)); flushErr != nil {
+				return MutationResult{}, flushErr
+			}
 		}
 		return MutationResult{}, err
 	}
