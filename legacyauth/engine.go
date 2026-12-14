@@ -99,9 +99,6 @@ func (a *Authority) load(ctx context.Context, allowAbsent bool) (Snapshot, state
 	if err != nil {
 		return Snapshot{}, empty, 0, err
 	}
-	if err = snap.ValidateBinding(a.binding); err != nil {
-		return Snapshot{}, empty, 0, err
-	}
 	now := a.now().Unix()
 	if now <= 0 || now > math.MaxInt64-86400 {
 		return Snapshot{}, empty, 0, ErrClock
@@ -115,6 +112,9 @@ func (a *Authority) load(ctx context.Context, allowAbsent bool) (Snapshot, state
 	decoded, err := decode(snap)
 	if err != nil {
 		return Snapshot{}, empty, 0, err
+	}
+	if decoded.Binding != a.binding {
+		return Snapshot{}, empty, 0, ErrCorrupt
 	}
 	if now < decoded.LastTime {
 		return Snapshot{}, empty, 0, ErrClock
@@ -198,17 +198,7 @@ func (a *Authority) startup(ctx context.Context, password string, reset bool) (r
 			return err
 		}
 		if !reset && !old.IsAbsent() {
-			if bcrypt.CompareHashAndPassword([]byte(prior.OwnerVerifier), []byte(password)) != nil {
-				return ErrAuthentication
-			}
-			_, current, _, err := a.load(ctx, false)
-			if err != nil {
-				return err
-			}
-			if current.Epoch != prior.Epoch || current.OwnerVerifier != prior.OwnerVerifier {
-				return ErrAuthentication
-			}
-			return nil
+			return a.unlock(ctx, password)
 		}
 		fresh, err := a.fresh(prior, now, password)
 		if err != nil {
@@ -225,42 +215,103 @@ func (a *Authority) startup(ctx context.Context, password string, reset bool) (r
 func (a *Authority) Initialize(ctx context.Context, password string) error {
 	return a.startup(ctx, password, false)
 }
+
+// Reset replaces the owner credential, rotates the signing keys, and clears
+// app passwords and sessions without checking the previous owner password. It
+// is a privileged recovery operation; the embedding application must authorize
+// the call before invoking it.
 func (a *Authority) Reset(ctx context.Context, password string) error {
 	return a.startup(ctx, password, true)
 }
-func (a *Authority) reserve(ctx context.Context) (state, error) {
-	if err := a.ready(); err != nil {
-		return state{}, err
+
+// unlock verifies an existing owner password through the same attempt budget
+// as a login.
+func (a *Authority) unlock(ctx context.Context, password string) error {
+	old, value, window, err := a.reserveState(ctx)
+	if err != nil {
+		return err
 	}
+	if bcrypt.CompareHashAndPassword([]byte(value.OwnerVerifier), []byte(password)) != nil {
+		return ErrAuthentication
+	}
+	if err = a.release(ctx, old, value, window); err != nil {
+		return err
+	}
+	_, current, _, err := a.load(ctx, false)
+	if err != nil {
+		return err
+	}
+	if current.Epoch != value.Epoch || current.OwnerVerifier != value.OwnerVerifier {
+		return ErrAuthentication
+	}
+	return nil
+}
+
+// reserve consumes one attempt slot before authentication. A successful
+// credential releases the slot; a failed one leaves it consumed.
+func (a *Authority) reserve(ctx context.Context) (Snapshot, state, int64, error) {
+	if err := a.ready(); err != nil {
+		return Snapshot{}, state{}, 0, err
+	}
+	return a.reserveState(ctx)
+}
+
+func (a *Authority) reserveState(ctx context.Context) (Snapshot, state, int64, error) {
 	for range retries {
 		old, value, now, err := a.load(ctx, false)
 		if err != nil {
-			return state{}, err
+			return Snapshot{}, state{}, 0, err
 		}
 		if now-value.RateWindow >= 60 {
 			value.RateWindow = now
 			value.Attempts = 0
 		}
 		if value.Attempts >= 10 {
-			return state{}, ErrRateLimited
+			return Snapshot{}, state{}, 0, ErrRateLimited
 		}
 		value.Attempts++
 		value.LastTime = now
 		saved, err := a.save(ctx, old, value)
 		if err == nil {
-			return decode(saved)
+			decoded, err := decode(saved)
+			return saved, decoded, decoded.RateWindow, err
 		}
 		if !errors.Is(err, ErrConflict) {
-			return state{}, err
+			return Snapshot{}, state{}, 0, err
 		}
 	}
-	return state{}, ErrConflict
+	return Snapshot{}, state{}, 0, ErrConflict
 }
+
+// release returns a reserved slot after a successful authentication. If the
+// rate window rolled over while the credential was being checked, the slot has
+// already expired and needs no release.
+func (a *Authority) release(ctx context.Context, old Snapshot, value state, window int64) error {
+	epoch, owner := value.Epoch, value.OwnerVerifier
+	for range retries {
+		if value.RateWindow != window || value.Attempts == 0 || value.Epoch != epoch || value.OwnerVerifier != owner {
+			return nil
+		}
+		value.Attempts--
+		if _, err := a.save(ctx, old, value); err == nil {
+			return nil
+		} else if !errors.Is(err, ErrConflict) {
+			return err
+		}
+		var err error
+		old, value, _, err = a.load(ctx, false)
+		if err != nil {
+			return err
+		}
+	}
+	return ErrConflict
+}
+
 func (a *Authority) credentials(ctx context.Context, id, password string, ownerOnly bool) (state, string, string, error) {
 	if len(id) > 256 || len(password) > 72 {
 		return state{}, "", "", ErrAuthentication
 	}
-	value, err := a.reserve(ctx)
+	old, value, window, err := a.reserve(ctx)
 	if err != nil {
 		return state{}, "", "", err
 	}
@@ -273,11 +324,15 @@ func (a *Authority) credentials(ctx context.Context, id, password string, ownerO
 		for _, p := range value.Apps {
 			if equalMAC(digest, p.VerifierMAC) {
 				class, appID = classApp, p.ID
+				break
 			}
 		}
 	}
 	if id != a.handle && id != a.binding.Actor.String() || class == "" {
 		return state{}, "", "", ErrAuthentication
+	}
+	if err = a.release(ctx, old, value, window); err != nil {
+		return state{}, "", "", err
 	}
 	return value, class, appID, nil
 }

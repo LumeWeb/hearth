@@ -17,6 +17,7 @@ import (
 type interruptedStore struct {
 	base     la.StateStore
 	rejectAt int
+	cancelAt int
 	calls    int
 	cancel   context.CancelFunc
 }
@@ -30,7 +31,7 @@ func (s *interruptedStore) CompareAndSwap(ctx context.Context, old, next la.Snap
 	if err := s.base.CompareAndSwap(ctx, old, next); err != nil {
 		return err
 	}
-	if s.cancel != nil && s.calls == 2 {
+	if s.cancel != nil && s.calls == s.cancelAt {
 		s.cancel()
 	}
 	return nil
@@ -122,11 +123,13 @@ func TestFailedCredentialCASDoesNotReturnPreparedTokenAndKnownCommitWinsCancella
 	if err = first.Initialize(ctx, testOwnerValue); err != nil {
 		t.Fatal(err)
 	}
-	failing := &interruptedStore{base: durable, rejectAt: 2}
+	failing := &interruptedStore{base: durable}
 	attempt := open(failing)
 	if err = attempt.Initialize(ctx, testOwnerValue); err != nil {
 		t.Fatal(err)
 	}
+	failing.rejectAt = 3
+	failing.calls = 0
 	pair, err := attempt.Login(ctx, "alice.example.com", testOwnerValue)
 	if !errors.Is(err, la.ErrUnavailable) || pair.AccessJWT != "" || pair.RefreshJWT != "" {
 		t.Fatalf("failed session CAS returned credential material: %v %+v", err, pair)
@@ -145,6 +148,8 @@ func TestFailedCredentialCASDoesNotReturnPreparedTokenAndKnownCommitWinsCancella
 	if err = ready.Initialize(ctx, testOwnerValue); err != nil {
 		t.Fatal(err)
 	}
+	late.cancelAt = 3
+	late.calls = 0
 	pair, err = ready.Login(lateCtx, "alice.example.com", testOwnerValue)
 	if err != nil || pair.AccessJWT == "" {
 		t.Fatalf("known committed session lost to late cancellation: %v", err)

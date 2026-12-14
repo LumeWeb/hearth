@@ -26,9 +26,7 @@ func (m *MemoryStore) Load(ctx context.Context) (Snapshot, error) {
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if err := m.current.ValidateBinding(m.binding); err != nil {
-		return Snapshot{}, err
-	}
+	// current is written only by CompareAndSwap after full validation.
 	return m.current, nil
 }
 func (m *MemoryStore) CompareAndSwap(ctx context.Context, prior, next Snapshot) error {

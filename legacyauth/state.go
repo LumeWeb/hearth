@@ -316,7 +316,7 @@ func ValidateReplacement(binding Binding, old, next Snapshot) error {
 	if future.JWTKey != prior.JWTKey || future.AppMACKey != prior.AppMACKey || future.OwnerVerifier != prior.OwnerVerifier {
 		return ErrCorrupt
 	}
-	if future.RateWindow == prior.RateWindow && future.Attempts < prior.Attempts || future.RateWindow != prior.RateWindow && (future.RateWindow < prior.RateWindow || future.RateWindow-prior.RateWindow < 60) {
+	if future.RateWindow == prior.RateWindow && future.Attempts+1 < prior.Attempts || future.RateWindow != prior.RateWindow && (future.RateWindow < prior.RateWindow || future.RateWindow-prior.RateWindow < 60) {
 		return ErrCorrupt
 	}
 	previousApps := map[string]appRecord{}
