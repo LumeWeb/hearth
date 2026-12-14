@@ -65,7 +65,7 @@ func (s *Server) discovery(w http.ResponseWriter, path string) {
 		jsonResponse(w, 200, map[string]any{"resource": origin, "authorization_servers": []string{origin}, "scopes_supported": []string{"atproto", "transition:generic"}, "bearer_methods_supported": []string{"header"}})
 		return
 	}
-	jsonResponse(w, 200, map[string]any{"issuer": origin, "authorization_endpoint": origin + "/oauth/authorize", "pushed_authorization_request_endpoint": origin + "/oauth/par", "response_types_supported": []string{"code"}, "response_modes_supported": []string{"query", "fragment"}, "code_challenge_methods_supported": []string{"S256"}, "token_endpoint_auth_methods_supported": []string{"none", "private_key_jwt"}, "token_endpoint_auth_signing_alg_values_supported": []string{"ES256"}, "dpop_signing_alg_values_supported": []string{"ES256"}, "scopes_supported": []string{"atproto", "transition:generic"}, "authorization_response_iss_parameter_supported": true, "require_pushed_authorization_requests": true, "client_id_metadata_document_supported": true, "require_request_uri_registration": true})
+	jsonResponse(w, 200, map[string]any{"issuer": origin, "authorization_endpoint": origin + "/oauth/authorize", "pushed_authorization_request_endpoint": origin + "/oauth/par", "token_endpoint": origin + "/oauth/token", "revocation_endpoint": origin + "/oauth/revoke", "response_types_supported": []string{"code"}, "response_modes_supported": []string{"query", "fragment"}, "grant_types_supported": []string{"authorization_code", "refresh_token"}, "code_challenge_methods_supported": []string{"S256"}, "token_endpoint_auth_methods_supported": []string{"none", "private_key_jwt"}, "token_endpoint_auth_signing_alg_values_supported": []string{"ES256"}, "dpop_signing_alg_values_supported": []string{"ES256"}, "scopes_supported": []string{"atproto", "transition:generic"}, "authorization_response_iss_parameter_supported": true, "require_pushed_authorization_requests": true, "client_id_metadata_document_supported": true, "require_request_uri_registration": true})
 }
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if s == nil || s.proof == nil {
@@ -82,7 +82,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	path := r.URL.Path
-	api := path == "/oauth/par" || strings.HasPrefix(path, "/.well-known/oauth-")
+	api := path == "/oauth/par" || path == "/oauth/token" || path == "/oauth/revoke" || strings.HasPrefix(path, "/.well-known/oauth-")
 	if api {
 		w.Header().Set("Access-Control-Allow-Origin", "*")
 		w.Header().Set("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
@@ -104,7 +104,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case "/oauth/authorize", "/oauth/sessions":
 		s.browser(w, r)
 		return
-	case "/oauth/par":
+	case "/oauth/par", "/oauth/token", "/oauth/revoke":
 	default:
 		http.NotFound(w, r)
 		return
@@ -155,5 +155,25 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		w.Header().Set("DPoP-Nonce", next)
 		jsonResponse(w, 201, map[string]any{"request_uri": uri, "expires_in": 300})
+	case "/oauth/token":
+		result, err := s.redeem(r.Context(), form, client, p)
+		if err != nil {
+			s.writeError(w, r, err)
+			return
+		}
+		w.Header().Set("DPoP-Nonce", result.Nonce)
+		response := map[string]any{"access_token": result.Access, "token_type": "DPoP", "expires_in": result.ExpiresIn, "scope": result.Scope, "sub": s.proof.config.Actor.String()}
+		if result.Refresh != "" {
+			response["refresh_token"] = result.Refresh
+		}
+		jsonResponse(w, 200, response)
+	case "/oauth/revoke":
+		next, err := s.Revoke(r.Context(), form.Get("token"), client, p)
+		if err != nil {
+			s.writeError(w, r, err)
+			return
+		}
+		w.Header().Set("DPoP-Nonce", next)
+		w.WriteHeader(200)
 	}
 }
