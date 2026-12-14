@@ -3,7 +3,6 @@ package oauth
 import (
 	"context"
 	"crypto/subtle"
-	"html/template"
 	"net/http"
 	"net/url"
 	"strings"
@@ -11,15 +10,6 @@ import (
 
 const ownerCookie = "__Host-atproto-oauth-owner"
 const ownerContentSecurityPolicy = "default-src 'none'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'"
-
-var ownerPage = template.Must(template.New("owner").Parse(`<!doctype html><html><head><title>OAuth authorization</title></head><body><h1>OAuth authorization</h1><p>Account: {{.Actor}}</p>{{if .Client}}<p>Client identity (full client_id): <code>{{.Client}}</code></p>{{end}}{{if .Login}}<form method="post" action="{{.Action}}"><input type="hidden" name="action" value="login"><input type="hidden" name="csrf" value="{{.CSRF}}"><input type="hidden" name="request_uri" value="{{.Request}}"><input type="hidden" name="client_id" value="{{.Client}}"><label>Owner username <input name="username" autocomplete="username" maxlength="256"></label><label>Password <input type="password" name="password" autocomplete="current-password" maxlength="1024"></label><button>Log in</button></form>{{else if .Request}}<p>Authentication-only (atproto) reveals account identity, not private data or write/proxy authority.</p>{{if .Generic}}<p>Optional broad permission: record writes, uploads, preferences and supported proxy operations. Excludes direct messages and account management. This is not least privilege.</p>{{end}}<form method="post" action="/oauth/authorize"><input type="hidden" name="csrf" value="{{.CSRF}}"><input type="hidden" name="request_uri" value="{{.Request}}"><input type="hidden" name="client_id" value="{{.Client}}">{{if .Generic}}<label><input type="checkbox" name="generic" value="yes">Allow broad transition:generic permissions</label>{{end}}<button name="action" value="approve">Approve</button><button name="action" value="deny">Deny</button></form>{{else}}<h2>Active sessions</h2>{{range .Sessions}}<form method="post" action="/oauth/sessions"><p><code>{{.Client}}</code> — {{.Scope}}</p><input type="hidden" name="csrf" value="{{$.CSRF}}"><input type="hidden" name="session" value="{{.ID}}"><button name="action" value="revoke">Revoke</button></form>{{end}}<form method="post" action="/oauth/sessions"><input type="hidden" name="csrf" value="{{.CSRF}}"><input type="hidden" name="session" value="*"><button name="action" value="revoke">Revoke all</button></form>{{end}}</body></html>`))
-
-type pageSession struct{ ID, Client, Scope string }
-type pageData struct {
-	Actor, Action, Client, Request, CSRF string
-	Login, Generic                       bool
-	Sessions                             []pageSession
-}
 
 func authorizationContentSecurityPolicy(b requestBinding) string {
 	if !storedRedirect(b) {
@@ -300,7 +290,13 @@ func (s *Server) browser(w http.ResponseWriter, r *http.Request) {
 	if r.URL.Path == "/oauth/authorize" {
 		w.Header().Set("Content-Security-Policy", authorizationContentSecurityPolicy(pending.Binding))
 	}
-	data := pageData{Actor: s.proof.config.Actor.String(), Action: r.URL.Path, Client: client, Request: uri, CSRF: browser.CSRF, Login: !browser.Owner, Generic: pending.Binding.Scope == "atproto transition:generic"}
+	kind := BrowserPageConsent
+	if !browser.Owner {
+		kind = BrowserPageLogin
+	} else if r.URL.Path == "/oauth/sessions" {
+		kind = BrowserPageSessions
+	}
+	data := BrowserPage{Kind: kind, Actor: s.proof.config.Actor, Action: r.URL.Path, ClientID: client, RequestURI: uri, Scope: pending.Binding.Scope, CSRF: browser.CSRF, Generic: pending.Binding.Scope == "atproto transition:generic"}
 	if r.URL.Path == "/oauth/sessions" && browser.Owner {
 		v, e := s.readState(r.Context())
 		if e != nil {
@@ -310,13 +306,11 @@ func (s *Server) browser(w http.ResponseWriter, r *http.Request) {
 		if v.Service != nil {
 			for _, f := range v.Service.Families {
 				if !f.Revoked && f.Until > s.proof.config.Clock().Unix() {
-					data.Sessions = append(data.Sessions, pageSession{f.ID, f.Client, f.Scope})
+					data.Sessions = append(data.Sessions, BrowserSession{ID: f.ID, ClientID: f.Client, Scope: f.Scope})
 				}
 			}
 		}
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	if e := ownerPage.Execute(w, data); e != nil {
-		return
-	}
+	s.renderBrowser(w, r, data)
 }

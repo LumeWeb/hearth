@@ -24,7 +24,12 @@ func TestOAuthBrowserPARAndApproval(t *testing.T) {
 		}
 		return "", ErrInvalidToken
 	}
-	server, err := NewServer(ServerConfig{Proof: a.config, Authenticate: authenticator, Documents: documentMap{}, Handle: "alice.example.com"})
+	var pages []BrowserPage
+	renderer := func(w http.ResponseWriter, r *http.Request, page BrowserPage) {
+		pages = append(pages, page)
+		DefaultBrowserRenderer(w, r, page)
+	}
+	server, err := NewServer(ServerConfig{Proof: a.config, Authenticate: authenticator, Documents: documentMap{}, Handle: "alice.example.com", Browser: renderer})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -80,6 +85,9 @@ func TestOAuthBrowserPARAndApproval(t *testing.T) {
 	if login.Code != 200 || !strings.Contains(login.Body.String(), "Owner username") {
 		t.Fatalf("login page: %d %s", login.Code, login.Body.String())
 	}
+	if len(pages) != 1 || pages[0].Kind != BrowserPageLogin || pages[0].Actor.String() != "did:web:alice.example.com" || pages[0].ClientID != clientID || pages[0].RequestURI != parResult.URI || pages[0].Scope != "atproto transition:generic" || pages[0].CSRF == "" {
+		t.Fatalf("login page data: %+v", pages)
+	}
 	cookie := login.Result().Cookies()[0]
 	state, err := decodeSnapshotState(store)
 	if err != nil {
@@ -91,6 +99,9 @@ func TestOAuthBrowserPARAndApproval(t *testing.T) {
 	if logged.Code != 200 {
 		t.Fatalf("login %d: %s", logged.Code, logged.Body.String())
 	}
+	if len(pages) != 2 || pages[1].Kind != BrowserPageConsent || !pages[1].Generic || pages[1].RequestURI != parResult.URI || pages[1].Scope != "atproto transition:generic" || pages[1].CSRF != csrf {
+		t.Fatalf("consent page data: %+v", pages)
+	}
 	form = url.Values{"request_uri": {parResult.URI}, "client_id": {clientID}, "csrf": {csrf}, "action": {"approve"}, "generic": {"yes"}}
 	approved := request("POST", "/oauth/authorize", form, "", cookie.String())
 	if approved.Code != http.StatusSeeOther {
@@ -99,6 +110,13 @@ func TestOAuthBrowserPARAndApproval(t *testing.T) {
 	redirect, err := url.Parse(approved.Header().Get("Location"))
 	if err != nil || redirect.Query().Get("code") == "" || redirect.Query().Get("state") != "client-csrf" {
 		t.Fatalf("callback: %s %v", approved.Header().Get("Location"), err)
+	}
+	sessions := request("GET", "/oauth/sessions", nil, "", cookie.String())
+	if sessions.Code != http.StatusOK {
+		t.Fatalf("sessions %d: %s", sessions.Code, sessions.Body.String())
+	}
+	if len(pages) != 3 || pages[2].Kind != BrowserPageSessions || pages[2].Action != "/oauth/sessions" || pages[2].CSRF != csrf || len(pages[2].Sessions) != 0 {
+		t.Fatalf("sessions page data: %+v", pages)
 	}
 }
 
