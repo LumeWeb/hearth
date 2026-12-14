@@ -1,0 +1,106 @@
+package websocket
+
+import (
+	"bytes"
+	"context"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	wire "github.com/gobwas/ws"
+	"github.com/gobwas/ws/wsutil"
+	"go.lumeweb.com/hearth/core"
+	"go.lumeweb.com/hearth/stream"
+)
+
+type fixtureLog struct{ frame []byte }
+
+func (s fixtureLog) Range(context.Context) (stream.EventRange, error) {
+	return stream.EventRange{Floor: 0, HighWater: 1}, nil
+}
+func (s fixtureLog) ReadAfter(_ context.Context, seq int64, max int) ([]stream.StreamFrame, error) {
+	if seq != 0 || max != 1 {
+		return nil, core.ErrInvalid
+	}
+	return []stream.StreamFrame{{Sequence: 1, Bytes: bytes.Clone(s.frame)}}, nil
+}
+
+type allowSubscription struct{}
+
+func (allowSubscription) AuthorizeSubscribe(context.Context, core.Principal) error { return nil }
+func TestNetworkReplayAndBoundedShutdown(t *testing.T) {
+	sub, err := stream.NewSubscriber(fixtureLog{frame: []byte{1, 2, 3}}, allowSubscription{}, stream.PollingEventWaiter{Interval: time.Millisecond * 10}, 5)
+	if err != nil {
+		t.Fatal(err)
+	}
+	transport, err := stream.NewEventTransport(sub, time.Second, time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	handler, err := NewHandler(transport, func(*http.Request) (core.Principal, error) { return core.Principal{}, nil }, func(*http.Request) bool { return true })
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := httptest.NewServer(handler)
+	defer server.Close()
+	response, err := http.Get(server.URL + "/?cursor=broken")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = response.Body.Close()
+	if response.StatusCode != 400 {
+		t.Fatalf("invalid cursor: %d", response.StatusCode)
+	}
+	url := "ws" + strings.TrimPrefix(server.URL, "http") + "/?cursor=0"
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	conn, buffer, _, err := wire.Dial(ctx, url)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if err := conn.Close(); err != nil {
+			t.Errorf("close websocket: %v", err)
+		}
+	}()
+	if err = conn.SetReadDeadline(time.Now().Add(time.Second * 2)); err != nil {
+		t.Fatal(err)
+	}
+	input := io.Reader(conn)
+	if buffer != nil {
+		input = buffer
+	}
+	rwc := struct {
+		io.Reader
+		io.Writer
+	}{input, conn}
+	frame, err := wsutil.ReadServerBinary(rwc)
+	if err != nil || !bytes.Equal(frame, []byte{1, 2, 3}) {
+		t.Fatalf("network frame %x: %v", frame, err)
+	}
+	closeCtx, done := context.WithTimeout(context.Background(), time.Second*3)
+	defer done()
+	if err = handler.Close(closeCtx); err != nil {
+		t.Fatalf("idle peer prevented shutdown: %v", err)
+	}
+	if err = handler.Close(closeCtx); err != nil {
+		t.Fatalf("repeated shutdown: %v", err)
+	}
+	if _, err = wsutil.ReadServerBinary(rwc); err == nil {
+		t.Fatal("peer remained open after shutdown")
+	}
+	response, err = http.Get(server.URL + "/?cursor=0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = response.Body.Close()
+	if response.StatusCode != 503 {
+		t.Fatalf("closed handler admitted request: %d", response.StatusCode)
+	}
+	if closeCtx.Err() != nil {
+		t.Fatal(closeCtx.Err())
+	}
+}
