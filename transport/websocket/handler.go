@@ -1,0 +1,131 @@
+// Package websocket adapts a host-mounted HTTP upgrade to Hearth's bounded
+// event stream. The host chooses listener, TLS and origin policy.
+package websocket
+
+import (
+	"context"
+	"io"
+	"net/http"
+	"net/url"
+	"strconv"
+	"sync"
+	"time"
+
+	wire "github.com/gobwas/ws"
+	"go.lumeweb.com/hearth/core"
+	"go.lumeweb.com/hearth/stream"
+)
+
+type Authenticator func(*http.Request) (core.Principal, error)
+type OriginPolicy func(*http.Request) bool
+type Handler struct {
+	transport *stream.EventTransport
+	auth      Authenticator
+	origin    OriginPolicy
+	shutdown  context.Context
+	cancel    context.CancelFunc
+	mu        sync.Mutex
+	closing   bool
+	active    sync.WaitGroup
+	once      sync.Once
+	done      chan struct{}
+}
+
+func NewHandler(transport *stream.EventTransport, auth Authenticator, origin OriginPolicy) (*Handler, error) {
+	if transport == nil || auth == nil || origin == nil {
+		return nil, core.ErrInvalid
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	return &Handler{transport: transport, auth: auth, origin: origin, shutdown: ctx, cancel: cancel, done: make(chan struct{})}, nil
+}
+func (h *Handler) Close(ctx context.Context) error {
+	if h == nil {
+		return core.ErrInvalid
+	}
+	h.once.Do(func() {
+		h.mu.Lock()
+		h.closing = true
+		h.cancel()
+		h.mu.Unlock()
+		go func() { h.active.Wait(); close(h.done) }()
+	})
+	select {
+	case <-h.done:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if h == nil {
+		http.Error(w, "unavailable", http.StatusServiceUnavailable)
+		return
+	}
+	h.mu.Lock()
+	if h.closing {
+		h.mu.Unlock()
+		http.Error(w, "unavailable", http.StatusServiceUnavailable)
+		return
+	}
+	h.active.Add(1)
+	h.mu.Unlock()
+	defer h.active.Done()
+	ctx, cancel := context.WithCancel(r.Context())
+	stop := context.AfterFunc(h.shutdown, cancel)
+	defer func() { stop(); cancel() }()
+	if r.Method != "GET" {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	q, err := url.ParseQuery(r.URL.RawQuery)
+	if err != nil || len(q) > 1 || len(q) > 0 && len(q["cursor"]) != 1 {
+		http.Error(w, "invalid cursor", http.StatusBadRequest)
+		return
+	}
+	var cursor *int64
+	if values, ok := q["cursor"]; ok {
+		raw := values[0]
+		if raw == "" {
+			http.Error(w, "invalid cursor", http.StatusBadRequest)
+			return
+		}
+		for _, digit := range raw {
+			if digit < '0' || digit > '9' {
+				http.Error(w, "invalid cursor", http.StatusBadRequest)
+				return
+			}
+		}
+		value, e := strconv.ParseInt(raw, 10, 64)
+		if e != nil || value > 9007199254740991 {
+			http.Error(w, "invalid cursor", http.StatusBadRequest)
+			return
+		}
+		cursor = &value
+	}
+	if !h.origin(r) {
+		http.Error(w, "origin denied", http.StatusForbidden)
+		return
+	}
+	p, err := h.auth(r)
+	if err != nil {
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return
+	}
+	conn, buffer, _, err := (wire.HTTPUpgrader{Timeout: time.Second}).Upgrade(r, w)
+	if err != nil {
+		if conn != nil {
+			_ = conn.Close()
+		}
+		return
+	}
+	var input io.Reader = conn
+	if buffer != nil && buffer.Reader != nil {
+		input = buffer.Reader
+	}
+	socket, err := newSocket(conn, input)
+	if err != nil {
+		_ = conn.Close()
+		return
+	}
+	_, _ = h.transport.Serve(ctx, p, cursor, socket)
+}
