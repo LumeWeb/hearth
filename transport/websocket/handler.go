@@ -14,6 +14,7 @@ import (
 	wire "github.com/gobwas/ws"
 	"go.lumeweb.com/hearth/core"
 	"go.lumeweb.com/hearth/stream"
+	"go.uber.org/zap"
 )
 
 type Authenticator func(*http.Request) (core.Principal, error)
@@ -22,6 +23,7 @@ type Handler struct {
 	transport *stream.EventTransport
 	auth      Authenticator
 	origin    OriginPolicy
+	logger    *zap.Logger
 	shutdown  context.Context
 	cancel    context.CancelFunc
 	mu        sync.Mutex
@@ -32,11 +34,20 @@ type Handler struct {
 }
 
 func NewHandler(transport *stream.EventTransport, auth Authenticator, origin OriginPolicy) (*Handler, error) {
+	return NewHandlerWithLogger(nil, transport, auth, origin)
+}
+
+// NewHandlerWithLogger is NewHandler with a parent-configured logger. A nil
+// logger disables output without changing protocol behavior.
+func NewHandlerWithLogger(logger *zap.Logger, transport *stream.EventTransport, auth Authenticator, origin OriginPolicy) (*Handler, error) {
 	if transport == nil || auth == nil || origin == nil {
 		return nil, core.ErrInvalid
 	}
+	if logger == nil {
+		logger = zap.NewNop()
+	}
 	ctx, cancel := context.WithCancel(context.Background())
-	return &Handler{transport: transport, auth: auth, origin: origin, shutdown: ctx, cancel: cancel, done: make(chan struct{})}, nil
+	return &Handler{transport: transport, auth: auth, origin: origin, logger: logger, shutdown: ctx, cancel: cancel, done: make(chan struct{})}, nil
 }
 func (h *Handler) Close(ctx context.Context) error {
 	if h == nil {
@@ -103,11 +114,13 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		cursor = &value
 	}
 	if !h.origin(r) {
+		h.logger.Warn("subscription origin denied")
 		http.Error(w, "origin denied", http.StatusForbidden)
 		return
 	}
 	p, err := h.auth(r)
 	if err != nil {
+		h.logger.Warn("subscription denied", zap.Error(err))
 		http.Error(w, "unauthorized", http.StatusUnauthorized)
 		return
 	}
@@ -127,5 +140,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		_ = conn.Close()
 		return
 	}
-	_, _ = h.transport.Serve(ctx, p, cursor, socket)
+	if _, err = h.transport.Serve(ctx, p, cursor, socket); err != nil && ctx.Err() == nil {
+		h.logger.Debug("subscription ended", zap.Error(err))
+	}
 }
