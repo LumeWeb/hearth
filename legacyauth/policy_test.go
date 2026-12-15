@@ -119,6 +119,9 @@ func TestCredentialPolicyRenewsLiveClassAndPhaseSeparately(t *testing.T) {
 	if err = policy.AuthorizePrivileged(ctx, privilegedPrincipal, did); err != nil {
 		t.Fatalf("privileged app denied: %v", err)
 	}
+	if err = policy.AuthorizePrivileged(ctx, ownerPrincipal, did); err != nil {
+		t.Fatalf("owner denied privileged access: %v", err)
+	}
 	if err = policy.AuthorizeOwner(ctx, privilegedPrincipal, did); !errors.Is(err, la.ErrDenied) {
 		t.Fatalf("privileged app became owner: %v", err)
 	}

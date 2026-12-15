@@ -83,6 +83,9 @@ func TestPrivilegedAppPasswordScopesAndManagement(t *testing.T) {
 	if err != nil || owner.Class != la.Owner || owner.Privileged {
 		t.Fatalf("owner access: %+v %v", owner, err)
 	}
+	if err = authority.AuthorizeReference(ctx, owner.Reference, la.NeedPrivilegedSession); err != nil {
+		t.Fatalf("owner denied privileged access: %v", err)
+	}
 	normal, err := authority.CreateApp(ctx, owner.Reference, "client", false)
 	if err != nil {
 		t.Fatal(err)
@@ -152,6 +155,16 @@ func TestPrivilegedAppPasswordScopesAndManagement(t *testing.T) {
 	}
 	if _, err = authority.Login(ctx, "alice.example.com", second.Password); !errors.Is(err, la.ErrAuthentication) {
 		t.Fatalf("revoked app password still logs in: %v", err)
+	}
+	ownerTarget, err := authority.CreateApp(ctx, owner.Reference, "owner-revoke", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = authority.RevokeApp(ctx, owner.Reference, "owner-revoke"); err != nil {
+		t.Fatalf("owner revoked an app password: %v", err)
+	}
+	if _, err = authority.Login(ctx, "alice.example.com", ownerTarget.Password); !errors.Is(err, la.ErrAuthentication) {
+		t.Fatalf("owner-revoked app password still logs in: %v", err)
 	}
 	apps, err := authority.ListApps(ctx, normalAccess.Reference)
 	if err != nil {
