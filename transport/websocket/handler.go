@@ -1,5 +1,5 @@
 // Package websocket adapts a host-mounted HTTP upgrade to Hearth's bounded
-// event stream. The host chooses listener, TLS and origin policy.
+// event stream. The host chooses listener, TLS, origin policy, and logger.
 package websocket
 
 import (
@@ -115,19 +115,19 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		cursor = &value
 	}
 	if !h.origin(r) {
-		h.logger.Debug("subscription origin denied", zap.String("path", r.URL.Path))
+		h.logger.Warn("subscription origin denied", zap.String("origin", r.Header.Get("Origin")), zap.String("path", r.URL.Path))
 		http.Error(w, "origin denied", http.StatusForbidden)
 		return
 	}
 	p, err := h.auth(r)
 	if err != nil {
-		h.logger.Debug("subscription authentication denied", zap.String("path", r.URL.Path))
+		h.logger.Warn("subscription authentication denied", zap.String("path", r.URL.Path))
 		http.Error(w, "unauthorized", http.StatusUnauthorized)
 		return
 	}
 	conn, buffer, _, err := (wire.HTTPUpgrader{Timeout: time.Second}).Upgrade(r, w)
 	if err != nil {
-		h.logger.Debug("websocket upgrade failed", zap.Error(err))
+		h.logger.Warn("websocket upgrade failed", zap.Error(err))
 		if conn != nil {
 			_ = conn.Close()
 		}
@@ -139,7 +139,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	socket, err := newSocket(conn, input)
 	if err != nil {
-		h.logger.Debug("websocket socket failed", zap.Error(err))
+		h.logger.Warn("websocket socket failed", zap.Error(err))
 		_ = conn.Close()
 		return
 	}
@@ -147,7 +147,9 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case errors.Is(err, core.ErrDenied):
 			h.logger.Warn("subscription policy denied", zap.String("subject", p.Subject.String()), zap.String("path", r.URL.Path))
-		case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
+		case errors.Is(err, stream.ErrConsumerTooSlow), errors.Is(err, context.DeadlineExceeded):
+			h.logger.Warn("subscription stalled", zap.Error(err), zap.String("path", r.URL.Path))
+		case errors.Is(err, context.Canceled):
 			h.logger.Debug("subscription closed", zap.String("path", r.URL.Path))
 		default:
 			h.logger.Debug("subscription ended", zap.Error(err), zap.String("path", r.URL.Path))

@@ -15,6 +15,7 @@ import (
 	"go.lumeweb.com/hearth/core"
 	"go.lumeweb.com/hearth/stream"
 	"go.uber.org/zap"
+	"go.uber.org/zap/zapcore"
 	"go.uber.org/zap/zaptest/observer"
 )
 
@@ -34,14 +35,13 @@ type allowSubscription struct{}
 
 func (allowSubscription) AuthorizeSubscribe(context.Context, core.Principal) error { return nil }
 
-type denySubscription struct{}
+type policyError struct{ err error }
 
-func (denySubscription) AuthorizeSubscribe(context.Context, core.Principal) error {
-	return core.ErrDenied
-}
+func (p policyError) AuthorizeSubscribe(context.Context, core.Principal) error { return p.err }
 
-func TestPreUpgradeDenialIsLogged(t *testing.T) {
-	sub, err := stream.NewSubscriber(fixtureLog{frame: []byte{1, 2, 3}}, allowSubscription{}, stream.PollingEventWaiter{Interval: time.Millisecond * 10}, 5)
+func testTransport(t *testing.T, policy stream.SubscribePolicy) *stream.EventTransport {
+	t.Helper()
+	sub, err := stream.NewSubscriber(fixtureLog{frame: []byte{1, 2, 3}}, policy, stream.PollingEventWaiter{Interval: time.Millisecond * 10}, 5)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -49,6 +49,11 @@ func TestPreUpgradeDenialIsLogged(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	return transport
+}
+
+func TestPreUpgradeDenialIsLogged(t *testing.T) {
+	transport := testTransport(t, allowSubscription{})
 	for _, test := range []struct {
 		name    string
 		auth    func(*http.Request) (core.Principal, error)
@@ -60,7 +65,7 @@ func TestPreUpgradeDenialIsLogged(t *testing.T) {
 		{"origin", func(*http.Request) (core.Principal, error) { return core.Principal{}, nil }, func(*http.Request) bool { return false }, http.StatusForbidden, "subscription origin denied"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			coreLogger, records := observer.New(zap.DebugLevel)
+			coreLogger, records := observer.New(zap.WarnLevel)
 			handler, err := NewHandlerWithLogger(zap.New(coreLogger), transport, test.auth, test.origin)
 			if err != nil {
 				t.Fatal(err)
@@ -71,7 +76,7 @@ func TestPreUpgradeDenialIsLogged(t *testing.T) {
 				t.Fatalf("status %d, want %d", response.Code, test.code)
 			}
 			entries := records.FilterMessage(test.message).All()
-			if len(entries) != 1 || entries[0].Level != zap.DebugLevel || entries[0].ContextMap()["path"] != "/xrpc/com.atproto.sync.subscribeRepos" {
+			if len(entries) != 1 || entries[0].Level != zap.WarnLevel || entries[0].ContextMap()["path"] != "/xrpc/com.atproto.sync.subscribeRepos" {
 				t.Fatalf("record: %+v", entries)
 			}
 		})
@@ -79,15 +84,7 @@ func TestPreUpgradeDenialIsLogged(t *testing.T) {
 }
 
 func TestNilLoggerDenialDoesNotPanic(t *testing.T) {
-	sub, err := stream.NewSubscriber(fixtureLog{frame: []byte{1, 2, 3}}, allowSubscription{}, stream.PollingEventWaiter{Interval: time.Millisecond * 10}, 5)
-	if err != nil {
-		t.Fatal(err)
-	}
-	transport, err := stream.NewEventTransport(sub, time.Second, time.Second)
-	if err != nil {
-		t.Fatal(err)
-	}
-	handler, err := NewHandlerWithLogger(nil, transport, func(*http.Request) (core.Principal, error) {
+	handler, err := NewHandlerWithLogger(nil, testTransport(t, allowSubscription{}), func(*http.Request) (core.Principal, error) {
 		return core.Principal{}, core.ErrDenied
 	}, func(*http.Request) bool { return true })
 	if err != nil {
@@ -101,59 +98,66 @@ func TestNilLoggerDenialDoesNotPanic(t *testing.T) {
 }
 
 func TestUpgradeFailureIsLogged(t *testing.T) {
-	sub, err := stream.NewSubscriber(fixtureLog{frame: []byte{1, 2, 3}}, allowSubscription{}, stream.PollingEventWaiter{Interval: time.Millisecond * 10}, 5)
-	if err != nil {
-		t.Fatal(err)
-	}
-	transport, err := stream.NewEventTransport(sub, time.Second, time.Second)
-	if err != nil {
-		t.Fatal(err)
-	}
-	coreLogger, records := observer.New(zap.DebugLevel)
-	handler, err := NewHandlerWithLogger(zap.New(coreLogger), transport, func(*http.Request) (core.Principal, error) { return core.Principal{}, nil }, func(*http.Request) bool { return true })
-	if err != nil {
-		t.Fatal(err)
-	}
-	response := httptest.NewRecorder()
-	handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/xrpc/com.atproto.sync.subscribeRepos", nil))
-	if entries := records.FilterMessage("websocket upgrade failed").All(); len(entries) != 1 {
-		t.Fatalf("upgrade failure records: %+v", entries)
-	}
-}
-
-func TestPolicyDenialIsLogged(t *testing.T) {
-	sub, err := stream.NewSubscriber(fixtureLog{frame: []byte{1, 2, 3}}, denySubscription{}, stream.PollingEventWaiter{Interval: time.Millisecond * 10}, 5)
-	if err != nil {
-		t.Fatal(err)
-	}
-	transport, err := stream.NewEventTransport(sub, time.Second, time.Second)
-	if err != nil {
-		t.Fatal(err)
-	}
 	coreLogger, records := observer.New(zap.WarnLevel)
-	handler, err := NewHandlerWithLogger(zap.New(coreLogger), transport, func(*http.Request) (core.Principal, error) {
-		return core.Principal{Subject: "did:web:alice.example.com"}, nil
-	}, func(*http.Request) bool { return true })
+	handler, err := NewHandlerWithLogger(zap.New(coreLogger), testTransport(t, allowSubscription{}), func(*http.Request) (core.Principal, error) { return core.Principal{}, nil }, func(*http.Request) bool { return true })
 	if err != nil {
 		t.Fatal(err)
 	}
 	server := httptest.NewServer(handler)
 	defer server.Close()
-	wsURL := "ws" + strings.TrimPrefix(server.URL, "http") + "/xrpc/com.atproto.sync.subscribeRepos"
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	conn, _, _, err := wire.Dial(ctx, wsURL)
+	response, err := http.Get(server.URL + "/xrpc/com.atproto.sync.subscribeRepos")
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer func() { _ = conn.Close() }()
-	deadline := time.Now().Add(time.Second)
-	for records.FilterMessage("subscription policy denied").Len() == 0 && time.Now().Before(deadline) {
-		time.Sleep(time.Millisecond)
+	_ = response.Body.Close()
+	if response.StatusCode != http.StatusBadRequest {
+		t.Fatalf("status %d", response.StatusCode)
 	}
-	entries := records.FilterMessage("subscription policy denied").All()
-	if len(entries) != 1 || entries[0].Level != zap.WarnLevel || entries[0].ContextMap()["subject"] != "did:web:alice.example.com" {
-		t.Fatalf("denial record: %+v all=%+v", entries, records.All())
+	entries := records.FilterMessage("websocket upgrade failed").All()
+	if len(entries) != 1 || entries[0].Level != zap.WarnLevel {
+		t.Fatalf("upgrade failure records: %+v", entries)
+	}
+}
+
+func TestTransportErrorIsLogged(t *testing.T) {
+	for _, test := range []struct {
+		name    string
+		err     error
+		message string
+		level   zapcore.Level
+	}{
+		{"denied", core.ErrDenied, "subscription policy denied", zap.WarnLevel},
+		{"stalled", stream.ErrConsumerTooSlow, "subscription stalled", zap.WarnLevel},
+		{"canceled", context.Canceled, "subscription closed", zap.DebugLevel},
+		{"invalid", core.ErrInvalid, "subscription ended", zap.DebugLevel},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			coreLogger, records := observer.New(zap.DebugLevel)
+			handler, err := NewHandlerWithLogger(zap.New(coreLogger), testTransport(t, policyError{err: test.err}), func(*http.Request) (core.Principal, error) {
+				return core.Principal{Subject: "did:web:alice.example.com"}, nil
+			}, func(*http.Request) bool { return true })
+			if err != nil {
+				t.Fatal(err)
+			}
+			server := httptest.NewServer(handler)
+			defer server.Close()
+			wsURL := "ws" + strings.TrimPrefix(server.URL, "http") + "/xrpc/com.atproto.sync.subscribeRepos"
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			conn, _, _, err := wire.Dial(ctx, wsURL)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = conn.Close() }()
+			deadline := time.Now().Add(2 * time.Second)
+			for records.FilterMessage(test.message).Len() == 0 && time.Now().Before(deadline) {
+				time.Sleep(time.Millisecond)
+			}
+			entries := records.FilterMessage(test.message).All()
+			if len(entries) != 1 || entries[0].Level != test.level {
+				t.Fatalf("record: %+v all=%+v", entries, records.All())
+			}
+		})
 	}
 }
 
