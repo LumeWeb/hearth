@@ -33,10 +33,11 @@ func metadataString(m map[string]json.RawMessage, name string, required bool) (s
 }
 
 type Server struct {
-	proof        *ProofAuthority
-	documents    DocumentFetcher
-	authenticate OwnerAuthenticator
-	handle       string
+	proof         *ProofAuthority
+	documents     DocumentFetcher
+	authenticate  OwnerAuthenticator
+	handle        string
+	renderBrowser BrowserRenderer
 }
 
 func (s *Server) document(ctx context.Context, uri string) ([]byte, error) {
