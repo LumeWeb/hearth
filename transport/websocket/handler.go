@@ -4,6 +4,7 @@ package websocket
 
 import (
 	"context"
+	"errors"
 	"io"
 	"net/http"
 	"net/url"
@@ -114,18 +115,17 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		cursor = &value
 	}
 	if !h.origin(r) {
-		h.logger.Warn("subscription origin denied")
 		http.Error(w, "origin denied", http.StatusForbidden)
 		return
 	}
 	p, err := h.auth(r)
 	if err != nil {
-		h.logger.Warn("subscription denied", zap.Error(err))
 		http.Error(w, "unauthorized", http.StatusUnauthorized)
 		return
 	}
 	conn, buffer, _, err := (wire.HTTPUpgrader{Timeout: time.Second}).Upgrade(r, w)
 	if err != nil {
+		h.logger.Debug("websocket upgrade failed", zap.Error(err))
 		if conn != nil {
 			_ = conn.Close()
 		}
@@ -137,10 +137,18 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	socket, err := newSocket(conn, input)
 	if err != nil {
+		h.logger.Debug("websocket socket failed", zap.Error(err))
 		_ = conn.Close()
 		return
 	}
-	if _, err = h.transport.Serve(ctx, p, cursor, socket); err != nil && ctx.Err() == nil {
-		h.logger.Debug("subscription ended", zap.Error(err))
+	if _, err = h.transport.Serve(ctx, p, cursor, socket); err != nil {
+		switch {
+		case errors.Is(err, core.ErrDenied):
+			h.logger.Warn("subscription policy denied", zap.String("subject", p.Subject.String()), zap.String("path", r.URL.Path))
+		case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
+			h.logger.Debug("subscription closed", zap.String("path", r.URL.Path))
+		default:
+			h.logger.Debug("subscription ended", zap.Error(err), zap.String("path", r.URL.Path))
+		}
 	}
 }

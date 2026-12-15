@@ -50,6 +50,10 @@ func (s *socket) closeConn() error {
 	return s.closeErr
 }
 func (s *socket) Abort() error {
+	// Wake a reader blocked on a peer that sent no frames before closing.
+	if s.conn != nil {
+		_ = s.conn.SetReadDeadline(time.Now())
+	}
 	err := s.closeConn()
 	if s.started {
 		<-s.done

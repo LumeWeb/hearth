@@ -33,8 +33,33 @@ func (s fixtureLog) ReadAfter(_ context.Context, seq int64, max int) ([]stream.S
 type allowSubscription struct{}
 
 func (allowSubscription) AuthorizeSubscribe(context.Context, core.Principal) error { return nil }
-func TestDeniedSubscriptionIsLogged(t *testing.T) {
+
+type denySubscription struct{}
+
+func (denySubscription) AuthorizeSubscribe(context.Context, core.Principal) error {
+	return core.ErrDenied
+}
+
+func TestNilLoggerUsesNoop(t *testing.T) {
 	sub, err := stream.NewSubscriber(fixtureLog{frame: []byte{1, 2, 3}}, allowSubscription{}, stream.PollingEventWaiter{Interval: time.Millisecond * 10}, 5)
+	if err != nil {
+		t.Fatal(err)
+	}
+	transport, err := stream.NewEventTransport(sub, time.Second, time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	handler, err := NewHandler(transport, func(*http.Request) (core.Principal, error) { return core.Principal{}, nil }, func(*http.Request) bool { return true })
+	if err != nil {
+		t.Fatal(err)
+	}
+	if handler.logger == nil {
+		t.Fatal("nil logger was not replaced")
+	}
+}
+
+func TestPolicyDenialIsLogged(t *testing.T) {
+	sub, err := stream.NewSubscriber(fixtureLog{frame: []byte{1, 2, 3}}, denySubscription{}, stream.PollingEventWaiter{Interval: time.Millisecond * 10}, 5)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -44,19 +69,28 @@ func TestDeniedSubscriptionIsLogged(t *testing.T) {
 	}
 	coreLogger, records := observer.New(zap.WarnLevel)
 	handler, err := NewHandlerWithLogger(zap.New(coreLogger), transport, func(*http.Request) (core.Principal, error) {
-		return core.Principal{}, core.ErrDenied
+		return core.Principal{Subject: "did:web:alice.example.com"}, nil
 	}, func(*http.Request) bool { return true })
 	if err != nil {
 		t.Fatal(err)
 	}
-	response := httptest.NewRecorder()
-	handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/xrpc/com.atproto.sync.subscribeRepos", nil))
-	if response.Code != http.StatusUnauthorized {
-		t.Fatalf("denied subscription: %d", response.Code)
+	server := httptest.NewServer(handler)
+	defer server.Close()
+	wsURL := "ws" + strings.TrimPrefix(server.URL, "http") + "/xrpc/com.atproto.sync.subscribeRepos"
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	conn, _, _, err := wire.Dial(ctx, wsURL)
+	if err != nil {
+		t.Fatal(err)
 	}
-	entries := records.FilterMessage("subscription denied").All()
-	if len(entries) != 1 || entries[0].Level != zap.WarnLevel {
-		t.Fatalf("denial record: %+v", entries)
+	defer func() { _ = conn.Close() }()
+	deadline := time.Now().Add(time.Second)
+	for records.FilterMessage("subscription policy denied").Len() == 0 && time.Now().Before(deadline) {
+		time.Sleep(time.Millisecond)
+	}
+	entries := records.FilterMessage("subscription policy denied").All()
+	if len(entries) != 1 || entries[0].Level != zap.WarnLevel || entries[0].ContextMap()["subject"] != "did:web:alice.example.com" {
+		t.Fatalf("denial record: %+v all=%+v", entries, records.All())
 	}
 }
 
