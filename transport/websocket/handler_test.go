@@ -113,6 +113,10 @@ func TestUpgradeFailureIsLogged(t *testing.T) {
 	if response.StatusCode != http.StatusBadRequest {
 		t.Fatalf("status %d", response.StatusCode)
 	}
+	deadline := time.Now().Add(2 * time.Second)
+	for records.FilterMessage("websocket upgrade failed").Len() == 0 && time.Now().Before(deadline) {
+		time.Sleep(time.Millisecond)
+	}
 	entries := records.FilterMessage("websocket upgrade failed").All()
 	if len(entries) != 1 || entries[0].Level != zap.WarnLevel {
 		t.Fatalf("upgrade failure records: %+v", entries)
@@ -128,6 +132,7 @@ func TestTransportErrorIsLogged(t *testing.T) {
 	}{
 		{"denied", core.ErrDenied, "subscription policy denied", zap.WarnLevel},
 		{"stalled", stream.ErrConsumerTooSlow, "subscription stalled", zap.WarnLevel},
+		{"deadline", context.DeadlineExceeded, "subscription stalled", zap.WarnLevel},
 		{"canceled", context.Canceled, "subscription closed", zap.DebugLevel},
 		{"invalid", core.ErrInvalid, "subscription ended", zap.DebugLevel},
 	} {

@@ -115,19 +115,19 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		cursor = &value
 	}
 	if !h.origin(r) {
-		h.logger.Warn("subscription origin denied", zap.String("origin", r.Header.Get("Origin")), zap.String("path", r.URL.Path))
+		h.logger.Warn("subscription origin denied", zap.String("path", r.URL.Path))
 		http.Error(w, "origin denied", http.StatusForbidden)
 		return
 	}
 	p, err := h.auth(r)
 	if err != nil {
-		h.logger.Warn("subscription authentication denied", zap.String("path", r.URL.Path))
+		h.logger.Warn("subscription authentication denied", zap.Error(err), zap.String("path", r.URL.Path))
 		http.Error(w, "unauthorized", http.StatusUnauthorized)
 		return
 	}
 	conn, buffer, _, err := (wire.HTTPUpgrader{Timeout: time.Second}).Upgrade(r, w)
 	if err != nil {
-		h.logger.Warn("websocket upgrade failed", zap.Error(err))
+		h.logger.Warn("websocket upgrade failed", zap.Error(err), zap.String("path", r.URL.Path))
 		if conn != nil {
 			_ = conn.Close()
 		}
@@ -139,7 +139,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	socket, err := newSocket(conn, input)
 	if err != nil {
-		h.logger.Warn("websocket socket failed", zap.Error(err))
+		h.logger.Warn("websocket socket failed", zap.Error(err), zap.String("path", r.URL.Path))
 		_ = conn.Close()
 		return
 	}
