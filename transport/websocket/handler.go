@@ -141,7 +141,11 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if buffer != nil && buffer.Reader != nil {
 		input = buffer.Reader
 	}
-	socket := newSocket(conn, input)
+	socket, err := newSocket(conn, input)
+	if err != nil {
+		_ = conn.Close()
+		return
+	}
 	if _, err = h.transport.Serve(ctx, p, cursor, socket); err != nil {
 		switch {
 		case errors.Is(err, core.ErrDenied):
