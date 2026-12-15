@@ -18,6 +18,9 @@ import (
 	"go.uber.org/zap"
 )
 
+// Authenticator resolves the request principal. Its error text is logged at
+// warn when authentication fails, so implementations must not include
+// credentials in returned errors.
 type Authenticator func(*http.Request) (core.Principal, error)
 type OriginPolicy func(*http.Request) bool
 type Handler struct {
@@ -39,7 +42,8 @@ func NewHandler(transport *stream.EventTransport, auth Authenticator, origin Ori
 }
 
 // NewHandlerWithLogger is NewHandler with a parent-configured logger. A nil
-// logger disables output without changing protocol behavior.
+// logger disables output without changing protocol behavior. Authentication
+// error text is logged, so authenticators must not include credentials.
 func NewHandlerWithLogger(logger *zap.Logger, transport *stream.EventTransport, auth Authenticator, origin OriginPolicy) (*Handler, error) {
 	if transport == nil || auth == nil || origin == nil {
 		return nil, core.ErrInvalid
@@ -137,22 +141,17 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if buffer != nil && buffer.Reader != nil {
 		input = buffer.Reader
 	}
-	socket, err := newSocket(conn, input)
-	if err != nil {
-		h.logger.Warn("websocket socket failed", zap.Error(err), zap.String("path", r.URL.Path))
-		_ = conn.Close()
-		return
-	}
+	socket := newSocket(conn, input)
 	if _, err = h.transport.Serve(ctx, p, cursor, socket); err != nil {
 		switch {
 		case errors.Is(err, core.ErrDenied):
-			h.logger.Warn("subscription policy denied", zap.String("subject", p.Subject.String()), zap.String("path", r.URL.Path))
+			h.logger.Warn("subscription denied", zap.Error(err), zap.String("subject", p.Subject.String()), zap.String("path", r.URL.Path))
 		case errors.Is(err, stream.ErrConsumerTooSlow), errors.Is(err, context.DeadlineExceeded):
-			h.logger.Warn("subscription stalled", zap.Error(err), zap.String("path", r.URL.Path))
+			h.logger.Warn("subscription stalled", zap.Error(err), zap.String("subject", p.Subject.String()), zap.String("path", r.URL.Path))
 		case errors.Is(err, context.Canceled):
 			h.logger.Debug("subscription closed", zap.String("path", r.URL.Path))
 		default:
-			h.logger.Debug("subscription ended", zap.Error(err), zap.String("path", r.URL.Path))
+			h.logger.Warn("subscription ended", zap.Error(err), zap.String("subject", p.Subject.String()), zap.String("path", r.URL.Path))
 		}
 	}
 }

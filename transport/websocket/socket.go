@@ -29,16 +29,16 @@ type socket struct {
 
 var _ stream.EventSocket = (*socket)(nil)
 
-func newSocket(conn net.Conn, input io.Reader) (*socket, error) {
+func newSocket(conn net.Conn, input io.Reader) *socket {
 	if conn == nil {
-		return nil, core.ErrInvalid
+		return nil
 	}
 	if input == nil {
 		input = conn
 	}
 	s := &socket{conn: conn, input: input, writer: make(chan struct{}, 1), done: make(chan struct{})}
 	s.writer <- struct{}{}
-	return s, nil
+	return s
 }
 func (s *socket) closeConn() error {
 	s.closeOnce.Do(func() {

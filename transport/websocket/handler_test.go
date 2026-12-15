@@ -76,8 +76,12 @@ func TestPreUpgradeDenialIsLogged(t *testing.T) {
 				t.Fatalf("status %d, want %d", response.Code, test.code)
 			}
 			entries := records.FilterMessage(test.message).All()
-			if len(entries) != 1 || entries[0].Level != zap.WarnLevel || entries[0].ContextMap()["path"] != "/xrpc/com.atproto.sync.subscribeRepos" {
+			fields := entries[0].ContextMap()
+			if len(entries) != 1 || entries[0].Level != zap.WarnLevel || fields["path"] != "/xrpc/com.atproto.sync.subscribeRepos" {
 				t.Fatalf("record: %+v", entries)
+			}
+			if _, ok := fields["origin"]; ok {
+				t.Fatalf("origin header logged: %+v", fields)
 			}
 		})
 	}
@@ -130,11 +134,11 @@ func TestTransportErrorIsLogged(t *testing.T) {
 		message string
 		level   zapcore.Level
 	}{
-		{"denied", core.ErrDenied, "subscription policy denied", zap.WarnLevel},
+		{"denied", core.ErrDenied, "subscription denied", zap.WarnLevel},
 		{"stalled", stream.ErrConsumerTooSlow, "subscription stalled", zap.WarnLevel},
 		{"deadline", context.DeadlineExceeded, "subscription stalled", zap.WarnLevel},
 		{"canceled", context.Canceled, "subscription closed", zap.DebugLevel},
-		{"invalid", core.ErrInvalid, "subscription ended", zap.DebugLevel},
+		{"invalid", core.ErrInvalid, "subscription ended", zap.WarnLevel},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			coreLogger, records := observer.New(zap.DebugLevel)
@@ -161,6 +165,12 @@ func TestTransportErrorIsLogged(t *testing.T) {
 			entries := records.FilterMessage(test.message).All()
 			if len(entries) != 1 || entries[0].Level != test.level {
 				t.Fatalf("record: %+v all=%+v", entries, records.All())
+			}
+			if test.name == "denied" {
+				fields := entries[0].ContextMap()
+				if fields["subject"] != "did:web:alice.example.com" || fields["error"] == nil {
+					t.Fatalf("denied fields: %+v", fields)
+				}
 			}
 		})
 	}

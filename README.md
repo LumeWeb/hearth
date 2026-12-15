@@ -47,12 +47,12 @@ Hearth has no package-level logger and does not write to stdout or stderr.
 `transport/websocket.NewHandlerWithLogger` accepts a parent-configured
 `*zap.Logger`; a nil logger uses `zap.NewNop()`. The host owns logger
 construction, output, and level. `transport/websocket.NewHandler` keeps the
-no-output default. Denied origin, authentication, policy, upgrade failure,
-socket setup failure, and stalled consumer records log at warn; normal
-cancellation and other transport errors log at debug. Authentication records
-include the authenticator's error, so host authenticators must not put secrets
-in those errors. A public endpoint can produce repeated denial records, so
-configure sampling on the logger when needed.
+no-output default. Denied origin, authentication, subscription, upgrade failure,
+and stalled consumer records log at warn. Normal cancellation logs at debug.
+Authentication records include the authenticator's error, so host
+authenticators must not put secrets in those errors. A public endpoint can
+produce repeated denial records, so configure sampling on the logger when
+needed.
 
 ## OAuth browser pages
 
