@@ -41,6 +41,19 @@ time. Public reads are path-shaped, and `#commit` events carry only changed MST
 nodes and record values. Opening a repository does not scan its accepted state;
 embeddings that want warm read caches can call `Repository.Prime` explicitly.
 
+## Logging
+
+Hearth has no package-level logger and does not write to stdout or stderr.
+`transport/websocket.NewHandlerWithLogger` accepts a parent-configured
+`*zap.Logger`; a nil logger uses `zap.NewNop()`. The host owns logger
+construction, output, and level. `transport/websocket.NewHandler` keeps the
+no-output default. Denied origin, authentication, subscription, upgrade failure,
+and stalled consumer records log at warn. Normal cancellation logs at debug.
+Authentication records include the authenticator's error, so host
+authenticators must not put secrets in those errors. A public endpoint can
+produce repeated denial records, so configure sampling on the logger when
+needed.
+
 ## OAuth browser pages
 
 `oauth.NewServer` serves the login, consent, and sessions pages with built-in
