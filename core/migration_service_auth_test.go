@@ -59,3 +59,50 @@ func TestMigrationAdmissionProofRequiresAcceptedKeyPublishedOwnerAndBoundedAudie
 		t.Fatalf("revoked owner issued admission proof: %v", err)
 	}
 }
+
+type privilegedGrant struct {
+	lifecycleGrant
+	privileged bool
+}
+
+func (p *privilegedGrant) AuthorizePrivileged(context.Context, Principal, syntax.DID) error {
+	p.checks++
+	if !p.owner && !p.privileged {
+		return ErrDenied
+	}
+	return nil
+}
+
+func TestMigrationAdmissionProofAcceptsPrivilegedSessionPolicy(t *testing.T) {
+	ctx := context.Background()
+	key, err := atcrypto.GeneratePrivateKeyK256()
+	if err != nil {
+		t.Fatal(err)
+	}
+	did := syntax.DID("did:plc:ewvi7nxzyoun6zhxrhs64oiz")
+	repo, err := NewRepository(did, &testBlocks{}, &testActor{}, testSigner{key: key})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = repo.Initialize(ctx, "3jqfcqzm3fo2j"); err != nil {
+		t.Fatal(err)
+	}
+	grant := &privilegedGrant{lifecycleGrant: lifecycleGrant{owner: true, published: true}}
+	auth, err := NewMigrationServiceAuth(repo, "did:web:destination.example.com", grant)
+	if err != nil {
+		t.Fatal(err)
+	}
+	principal := Principal{Subject: did, Proof: "live-session"}
+	if _, err = auth.Issue(ctx, principal, "did:web:destination.example.com", "com.atproto.server.createAccount", 0); err != nil {
+		t.Fatalf("owner session denied: %v", err)
+	}
+	grant.owner = false
+	grant.privileged = true
+	if _, err = auth.Issue(ctx, principal, "did:web:destination.example.com", "com.atproto.server.createAccount", 0); err != nil {
+		t.Fatalf("privileged session denied: %v", err)
+	}
+	grant.privileged = false
+	if _, err = auth.Issue(ctx, principal, "did:web:destination.example.com", "com.atproto.server.createAccount", 0); !errors.Is(err, ErrDenied) {
+		t.Fatalf("unprivileged session issued admission proof: %v", err)
+	}
+}

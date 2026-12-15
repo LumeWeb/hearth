@@ -30,7 +30,7 @@ type AppPassword struct {
 func (AppPassword) String() string   { return "legacyauth.AppPassword[redacted]" }
 func (AppPassword) GoString() string { return "legacyauth.AppPassword[redacted]" }
 func descriptor(s appRecord) AppDescriptor {
-	return AppDescriptor{Name: s.Name, CreatedAt: time.Unix(s.CreatedAt, 0).UTC().Format(time.RFC3339)}
+	return AppDescriptor{Name: s.Name, CreatedAt: time.Unix(s.CreatedAt, 0).UTC().Format(time.RFC3339), Privileged: s.Class == classAppPrivileged}
 }
 func (a *Authority) appMAC(value state, secret string) string {
 	key, _ := base64.RawURLEncoding.DecodeString(value.AppMACKey)
@@ -45,7 +45,7 @@ func (a *Authority) appMAC(value state, secret string) string {
 	return base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
 }
 func equalMAC(a, b string) bool { return subtle.ConstantTimeCompare([]byte(a), []byte(b)) == 1 }
-func (a *Authority) generateApp(value state, name string, now int64) (appRecord, string, error) {
+func (a *Authority) generateApp(value state, name string, now int64, privileged bool) (appRecord, string, error) {
 	used := make([]string, 0, len(value.Apps))
 	for _, a := range value.Apps {
 		used = append(used, a.ID)
@@ -67,7 +67,7 @@ func (a *Authority) generateApp(value state, name string, now int64) (appRecord,
 			collision = equalMAC(digest, old.VerifierMAC) || collision
 		}
 		if !collision {
-			return appRecord{ID: id, Name: name, CreatedAt: now, VerifierMAC: digest, Class: classApp}, secret, nil
+			return appRecord{ID: id, Name: name, CreatedAt: now, VerifierMAC: digest, Class: appClass(privileged)}, secret, nil
 		}
 	}
 	return appRecord{}, "", ErrUnavailable
@@ -75,9 +75,6 @@ func (a *Authority) generateApp(value state, name string, now int64) (appRecord,
 func (a *Authority) CreateApp(ctx context.Context, ref Reference, name string, privileged bool) (AppPassword, error) {
 	if err := a.ready(); err != nil {
 		return AppPassword{}, err
-	}
-	if privileged {
-		return AppPassword{}, ErrUnsupported
 	}
 	if !validName(name) {
 		return AppPassword{}, ErrInvalid
@@ -98,11 +95,14 @@ func (a *Authority) CreateApp(ctx context.Context, ref Reference, name string, p
 				return AppPassword{}, ErrInvalid
 			}
 		}
-		generated, secret, err := a.generateApp(value, name, now)
+		generated, secret, err := a.generateApp(value, name, now, privileged)
 		if err != nil {
 			return AppPassword{}, err
 		}
 		value.Apps = append(value.Apps, generated)
+		if privileged {
+			value.Version = 2
+		}
 		value.Sessions = prune(value.Sessions, now)
 		value.LastTime = now
 		if _, err = a.save(ctx, old, value); err == nil {
@@ -121,7 +121,7 @@ func (a *Authority) ListApps(ctx context.Context, ref Reference) ([]AppDescripto
 	if err != nil {
 		return nil, err
 	}
-	if _, err = liveReference(value, now, ref, NeedOwnerSession); err != nil {
+	if _, err = liveReference(value, now, ref, NeedAnySession); err != nil {
 		return nil, err
 	}
 	sort.Slice(value.Apps, func(i, j int) bool {
@@ -148,7 +148,7 @@ func (a *Authority) RevokeApp(ctx context.Context, ref Reference, name string) e
 		if err != nil {
 			return err
 		}
-		if _, err = liveReference(value, now, ref, NeedOwnerSession); err != nil {
+		if _, err = liveReference(value, now, ref, NeedPrivilegedSession); err != nil {
 			return err
 		}
 		id := ""

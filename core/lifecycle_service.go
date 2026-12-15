@@ -13,6 +13,12 @@ type LifecyclePolicy interface {
 	VerifyPublishedIdentity(context.Context, syntax.DID) error
 }
 
+// PrivilegedLifecyclePolicy is an optional extension for hosts that distinguish
+// owner sessions from app passwords allowed to request service-auth proofs.
+type PrivilegedLifecyclePolicy interface {
+	AuthorizePrivileged(context.Context, Principal, syntax.DID) error
+}
+
 type LifecycleService struct {
 	repo   *Repository
 	actor  ActorLifecycle

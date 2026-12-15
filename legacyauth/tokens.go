@@ -31,12 +31,14 @@ type Need uint8
 const (
 	NeedAnySession Need = iota + 1
 	NeedOwnerSession
+	NeedPrivilegedSession
 )
 
 type Reference string
 type Access struct {
-	Reference Reference
-	Class     CredentialClass
+	Reference  Reference
+	Class      CredentialClass
+	Privileged bool
 }
 type TokenPair struct {
 	AccessJWT  string `json:"accessJwt"`
@@ -47,9 +49,10 @@ func (TokenPair) String() string   { return "legacyauth.TokenPair[redacted]" }
 func (TokenPair) GoString() string { return "legacyauth.TokenPair[redacted]" }
 
 const (
-	ownerScope   = "com.atproto.access"
-	appScope     = "com.atproto.appPass"
-	refreshScope = "com.atproto.refresh"
+	ownerScope         = "com.atproto.access"
+	appScope           = "com.atproto.appPass"
+	appPrivilegedScope = "com.atproto.appPassPrivileged"
+	refreshScope       = "com.atproto.refresh"
 )
 
 type claims struct {
@@ -76,10 +79,10 @@ func access(s sessionRecord) Access {
 	if s.Class == classOwner {
 		class = Owner
 	}
-	return Access{Reference: Reference("legacy1." + s.SID + "." + s.AccessJTI), Class: class}
+	return Access{Reference: Reference("legacy1." + s.SID + "." + s.AccessJTI), Class: class, Privileged: s.Class == classAppPrivileged}
 }
 func (a *Authority) issue(value state, class, appID string, now int64) (sessionRecord, TokenPair, error) {
-	if class != classOwner && class != classApp {
+	if class != classOwner && !validAppClass(class) || class == classOwner && appID != "" || class != classOwner && appID == "" {
 		return sessionRecord{}, TokenPair{}, ErrCorrupt
 	}
 	excluded := make([]string, 0, 3*len(value.Sessions)+3)
@@ -102,8 +105,11 @@ func (a *Authority) issue(value state, class, appID string, now int64) (sessionR
 		return jwt.NewWithClaims(jwt.SigningMethodHS256, claims).SignedString(key)
 	}
 	scope := appScope
-	if class == classOwner {
+	switch class {
+	case classOwner:
 		scope = ownerScope
+	case classAppPrivileged:
+		scope = appPrivilegedScope
 	}
 	accessJWT, err := sign(scope, s.AccessJTI, s.AccessUntil)
 	if err != nil {
@@ -132,8 +138,11 @@ func (a *Authority) verifyToken(value state, now int64, raw string, use Use) (se
 		scope, jti, until := refreshScope, s.RefreshJTI, s.RefreshUntil
 		if use == AccessUse {
 			scope, jti, until = appScope, s.AccessJTI, s.AccessUntil
-			if s.Class == classOwner {
+			switch s.Class {
+			case classOwner:
 				scope = ownerScope
+			case classAppPrivileged:
+				scope = appPrivilegedScope
 			}
 		}
 		if now < until && now < s.RefreshUntil && c.Scope == scope && c.ID == jti && c.IssuedAt.Unix() == s.IssuedAt && c.ExpiresAt.Unix() == until {
@@ -143,7 +152,7 @@ func (a *Authority) verifyToken(value state, now int64, raw string, use Use) (se
 	return sessionRecord{}, ErrAuthentication
 }
 func liveReference(value state, now int64, ref Reference, need Need) (sessionRecord, error) {
-	if need != NeedAnySession && need != NeedOwnerSession {
+	if need != NeedAnySession && need != NeedOwnerSession && need != NeedPrivilegedSession {
 		return sessionRecord{}, ErrDenied
 	}
 	parts := strings.Split(string(ref), ".")
@@ -151,11 +160,23 @@ func liveReference(value state, now int64, ref Reference, need Need) (sessionRec
 		return sessionRecord{}, ErrDenied
 	}
 	for _, s := range value.Sessions {
-		if s.SID == parts[1] && s.AccessJTI == parts[2] && now < s.AccessUntil && now < s.RefreshUntil && (need == NeedAnySession || s.Class == classOwner) {
+		if s.SID == parts[1] && s.AccessJTI == parts[2] && now < s.AccessUntil && now < s.RefreshUntil && sessionMeetsNeed(s, need) {
 			return s, nil
 		}
 	}
 	return sessionRecord{}, ErrDenied
+}
+func sessionMeetsNeed(s sessionRecord, need Need) bool {
+	switch need {
+	case NeedAnySession:
+		return true
+	case NeedOwnerSession:
+		return s.Class == classOwner
+	case NeedPrivilegedSession:
+		return s.Class == classOwner || s.Class == classAppPrivileged
+	default:
+		return false
+	}
 }
 func (a *Authority) Verify(ctx context.Context, raw string, use Use) (Access, error) {
 	if err := a.ready(); err != nil {

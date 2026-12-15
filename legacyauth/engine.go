@@ -323,7 +323,7 @@ func (a *Authority) credentials(ctx context.Context, id, password string, ownerO
 		digest := a.appMAC(value, password)
 		for _, p := range value.Apps {
 			if equalMAC(digest, p.VerifierMAC) {
-				class, appID = classApp, p.ID
+				class, appID = p.Class, p.ID
 				break
 			}
 		}
@@ -343,7 +343,7 @@ func sameCredential(value, proof state, class, appID string) bool {
 	if class == classOwner {
 		return appID == ""
 	}
-	if class != classApp {
+	if !validAppClass(class) {
 		return false
 	}
 	for _, prior := range proof.Apps {

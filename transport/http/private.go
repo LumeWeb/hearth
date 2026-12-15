@@ -81,7 +81,7 @@ func NewAppPasswordHandler(sessions *SessionHandler) (*AppPasswordHandler, error
 	}
 	return &AppPasswordHandler{sessions}, nil
 }
-func (h *AppPasswordHandler) owner(r *http.Request) (legacyauth.Reference, error) {
+func (h *AppPasswordHandler) reference(r *http.Request) (legacyauth.Reference, error) {
 	p, err := h.sessions.Authenticate(r)
 	if err != nil {
 		return "", err
@@ -93,11 +93,7 @@ func (h *AppPasswordHandler) owner(r *http.Request) (legacyauth.Reference, error
 	if phase != core.AccountActive {
 		return "", core.ErrDenied
 	}
-	ref := legacyauth.Reference(p.Proof)
-	if err = h.sessions.credentials.AuthorizeReference(r.Context(), ref, legacyauth.NeedOwnerSession); err != nil {
-		return "", err
-	}
-	return ref, nil
+	return legacyauth.Reference(p.Proof), nil
 }
 func (h *AppPasswordHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if h == nil || h.sessions == nil {
@@ -117,7 +113,7 @@ func (h *AppPasswordHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Cache-Control", "no-store")
-	ref, err := h.owner(r)
+	ref, err := h.reference(r)
 	if err != nil {
 		respondError(w, err)
 		return

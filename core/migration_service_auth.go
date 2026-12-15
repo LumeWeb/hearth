@@ -8,7 +8,7 @@ import (
 )
 
 // Migration proof cannot mint arbitrary methods or audiences. Caller-supplied
-// destination and owner policy are independent of locally held signing keys.
+// destination and session policy are independent of locally held signing keys.
 type MigrationServiceAuth struct {
 	repo        *Repository
 	destination string
@@ -35,7 +35,11 @@ func (s *MigrationServiceAuth) Issue(ctx context.Context, p Principal, audience 
 	if expiry <= now || expiry > now+3600 {
 		return "", ErrInvalid
 	}
-	if err := s.policy.AuthorizeOwner(ctx, p, s.repo.did); err != nil {
+	authorize := s.policy.AuthorizeOwner
+	if privileged, ok := s.policy.(PrivilegedLifecyclePolicy); ok {
+		authorize = privileged.AuthorizePrivileged
+	}
+	if err := authorize(ctx, p, s.repo.did); err != nil {
 		return "", err
 	}
 	if err := s.policy.VerifyPublishedIdentity(ctx, s.repo.did); err != nil {
@@ -59,7 +63,7 @@ func (s *MigrationServiceAuth) Issue(ctx context.Context, p Principal, audience 
 	if err = s.policy.VerifyPublishedIdentity(ctx, s.repo.did); err != nil {
 		return "", err
 	}
-	if err = s.policy.AuthorizeOwner(ctx, p, s.repo.did); err != nil {
+	if err = authorize(ctx, p, s.repo.did); err != nil {
 		return "", err
 	}
 	return token, ctx.Err()

@@ -33,8 +33,9 @@ var (
 )
 
 const (
-	classOwner = "owner"
-	classApp   = "app"
+	classOwner         = "owner"
+	classApp           = "app"
+	classAppPrivileged = "appPrivileged"
 )
 
 type Binding struct {
@@ -107,6 +108,15 @@ func fixed(value string, n int, nonzero bool) bool {
 	}
 	decoded, err := base64.RawURLEncoding.DecodeString(value)
 	return err == nil && len(decoded) == n && base64.RawURLEncoding.EncodeToString(decoded) == value && (!nonzero || !bytes.Equal(decoded, make([]byte, n)))
+}
+func appClass(privileged bool) string {
+	if privileged {
+		return classAppPrivileged
+	}
+	return classApp
+}
+func validAppClass(class string) bool {
+	return class == classApp || class == classAppPrivileged
 }
 func validName(name string) bool {
 	if len(name) < 1 || len(name) > 64 || !utf8.ValidString(name) || strings.TrimSpace(name) != name {
@@ -226,23 +236,40 @@ func decode(snapshot Snapshot) (state, error) {
 	if json.Unmarshal(raw, &s) != nil {
 		return s, ErrCorrupt
 	}
-	if s.Version != 1 || s.Revision == 0 || !validBinding(s.Binding) || !fixed(s.Epoch, 16, true) || !fixed(s.JWTKey, 32, true) || !fixed(s.AppMACKey, 32, true) || s.JWTKey == s.AppMACKey || !validHash(s.OwnerVerifier) || s.LastTime <= 0 || s.LastTime > math.MaxInt64-86400 || s.RateWindow <= 0 || s.RateWindow > s.LastTime || s.Attempts < 0 || s.Attempts > 10 {
+	if (s.Version != 1 && s.Version != 2) || s.Revision == 0 || !validBinding(s.Binding) || !fixed(s.Epoch, 16, true) || !fixed(s.JWTKey, 32, true) || !fixed(s.AppMACKey, 32, true) || s.JWTKey == s.AppMACKey || !validHash(s.OwnerVerifier) || s.LastTime <= 0 || s.LastTime > math.MaxInt64-86400 || s.RateWindow <= 0 || s.RateWindow > s.LastTime || s.Attempts < 0 || s.Attempts > 10 {
 		return state{}, ErrCorrupt
 	}
-	ids, names := map[string]bool{}, map[string]bool{}
+	apps, names := map[string]appRecord{}, map[string]bool{}
+	privileged := false
 	for _, app := range s.Apps {
-		if !fixed(app.ID, 16, true) || !validName(app.Name) || app.CreatedAt <= 0 || app.CreatedAt > s.LastTime || !fixed(app.VerifierMAC, 32, false) || app.Class != classApp || ids[app.ID] || names[app.Name] {
+		if !fixed(app.ID, 16, true) || !validName(app.Name) || app.CreatedAt <= 0 || app.CreatedAt > s.LastTime || !fixed(app.VerifierMAC, 32, false) || !validAppClass(app.Class) || names[app.Name] {
 			return state{}, ErrCorrupt
 		}
-		ids[app.ID] = true
+		if _, found := apps[app.ID]; found {
+			return state{}, ErrCorrupt
+		}
+		apps[app.ID] = app
 		names[app.Name] = true
+		privileged = privileged || app.Class == classAppPrivileged
+	}
+	if s.Version == 1 && privileged {
+		return state{}, ErrCorrupt
 	}
 	seenSessions, jtis := map[string]bool{}, map[string]bool{}
 	for _, session := range s.Sessions {
 		if !fixed(session.SID, 16, true) || !fixed(session.AccessJTI, 16, true) || !fixed(session.RefreshJTI, 16, true) || seenSessions[session.SID] || jtis[session.AccessJTI] || jtis[session.RefreshJTI] || session.AccessJTI == session.RefreshJTI || session.IssuedAt <= 0 || session.IssuedAt > s.LastTime || session.AccessUntil != session.IssuedAt+7200 || session.RefreshUntil != session.IssuedAt+86400 {
 			return state{}, ErrCorrupt
 		}
-		if session.Class == classOwner && session.AppID != "" || session.Class == classApp && !ids[session.AppID] || session.Class != classOwner && session.Class != classApp {
+		if session.Class == classOwner {
+			if session.AppID != "" {
+				return state{}, ErrCorrupt
+			}
+		} else if validAppClass(session.Class) {
+			app, found := apps[session.AppID]
+			if !found || app.Class != session.Class {
+				return state{}, ErrCorrupt
+			}
+		} else {
 			return state{}, ErrCorrupt
 		}
 		seenSessions[session.SID] = true
@@ -289,7 +316,7 @@ func ValidateReplacement(binding Binding, old, next Snapshot) error {
 	}
 	future, _ := decode(next)
 	if old.IsAbsent() {
-		if future.Revision != 1 {
+		if future.Revision != 1 || future.Version != 1 {
 			return ErrConflict
 		}
 		if len(future.Apps) != 0 || len(future.Sessions) != 0 || future.Attempts != 0 || future.RateWindow != future.LastTime {
@@ -303,6 +330,9 @@ func ValidateReplacement(binding Binding, old, next Snapshot) error {
 	}
 	if future.Revision != prior.Revision+1 {
 		return ErrConflict
+	}
+	if future.Version < prior.Version && future.Epoch == prior.Epoch {
+		return ErrCorrupt
 	}
 	if future.LastTime < prior.LastTime {
 		return ErrClock
