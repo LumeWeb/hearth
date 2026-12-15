@@ -96,8 +96,12 @@ func TestCredentialsReopenAndLiveRevocationAcrossSeparateAuthority(t *testing.T)
 	if app.Password == "" {
 		t.Fatal("generated app secret missing")
 	}
-	if _, err = first.CreateApp(ctx, proof.Reference, "privileged", true); !errors.Is(err, la.ErrUnsupported) {
-		t.Fatalf("privileged app issued: %v", err)
+	privileged, err := first.CreateApp(ctx, proof.Reference, "privileged", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !privileged.Privileged || privileged.Password == "" {
+		t.Fatalf("privileged app descriptor: %+v", privileged)
 	}
 	fresh := open()
 	if err = fresh.Initialize(ctx, testOwnerValue); err != nil {

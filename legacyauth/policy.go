@@ -67,13 +67,19 @@ func (p *Policy) AuthorizeWrite(ctx context.Context, principal core.Principal, d
 	return p.active(ctx, did)
 }
 func (p *Policy) AuthorizeOwner(ctx context.Context, principal core.Principal, did syntax.DID) error {
+	return p.authorize(ctx, principal, did, NeedOwnerSession)
+}
+func (p *Policy) AuthorizePrivileged(ctx context.Context, principal core.Principal, did syntax.DID) error {
+	return p.authorize(ctx, principal, did, NeedPrivilegedSession)
+}
+func (p *Policy) authorize(ctx context.Context, principal core.Principal, did syntax.DID, need Need) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
 	if p == nil || p.actor != did || principal.Subject != did || principal.Proof == "" {
 		return core.ErrDenied
 	}
-	return p.auth.AuthorizeReference(ctx, Reference(principal.Proof), NeedOwnerSession)
+	return p.auth.AuthorizeReference(ctx, Reference(principal.Proof), need)
 }
 func (p *Policy) AuthorizeBlobUpload(ctx context.Context, principal core.Principal, did syntax.DID, _ string) error {
 	return p.AuthorizeWrite(ctx, principal, did)

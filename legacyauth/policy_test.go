@@ -74,6 +74,18 @@ func TestCredentialPolicyRenewsLiveClassAndPhaseSeparately(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	privileged, err := credentials.CreateApp(ctx, owner.Reference, "privileged", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	privilegedJWT, err := credentials.Login(ctx, "alice.example.com", privileged.Password)
+	if err != nil {
+		t.Fatal(err)
+	}
+	privilegedAccess, err := credentials.Verify(ctx, privilegedJWT.AccessJWT, la.AccessUse)
+	if err != nil || !privilegedAccess.Privileged {
+		t.Fatalf("privileged access: %+v %v", privilegedAccess, err)
+	}
 	lifecycle := &actorPhase{current: core.AccountActive}
 	publish := false
 	policy, err := la.NewPolicy(credentials, lifecycle, func(context.Context, syntax.DID) error {
@@ -87,6 +99,7 @@ func TestCredentialPolicyRenewsLiveClassAndPhaseSeparately(t *testing.T) {
 	}
 	did := binding.Actor
 	appPrincipal := core.Principal{Subject: did, Proof: string(appAccess.Reference)}
+	privilegedPrincipal := core.Principal{Subject: did, Proof: string(privilegedAccess.Reference)}
 	ownerPrincipal := core.Principal{Subject: did, Proof: string(owner.Reference)}
 	if err = policy.AuthorizeRead(ctx, core.Principal{}, did); err != nil {
 		t.Fatalf("public active read: %v", err)
@@ -99,6 +112,15 @@ func TestCredentialPolicyRenewsLiveClassAndPhaseSeparately(t *testing.T) {
 	}
 	if err = policy.AuthorizePreferences(ctx, appPrincipal, did); !errors.Is(err, la.ErrDenied) {
 		t.Fatalf("app read private preferences: %v", err)
+	}
+	if err = policy.AuthorizePrivileged(ctx, appPrincipal, did); !errors.Is(err, la.ErrDenied) {
+		t.Fatalf("normal app gained privileged access: %v", err)
+	}
+	if err = policy.AuthorizePrivileged(ctx, privilegedPrincipal, did); err != nil {
+		t.Fatalf("privileged app denied: %v", err)
+	}
+	if err = policy.AuthorizeOwner(ctx, privilegedPrincipal, did); !errors.Is(err, la.ErrDenied) {
+		t.Fatalf("privileged app became owner: %v", err)
 	}
 	if err = policy.AuthorizeOwner(ctx, ownerPrincipal, did); err != nil {
 		t.Fatal(err)
