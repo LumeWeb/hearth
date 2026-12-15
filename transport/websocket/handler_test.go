@@ -40,7 +40,7 @@ func (denySubscription) AuthorizeSubscribe(context.Context, core.Principal) erro
 	return core.ErrDenied
 }
 
-func TestNilLoggerUsesNoop(t *testing.T) {
+func TestPreUpgradeDenialIsLogged(t *testing.T) {
 	sub, err := stream.NewSubscriber(fixtureLog{frame: []byte{1, 2, 3}}, allowSubscription{}, stream.PollingEventWaiter{Interval: time.Millisecond * 10}, 5)
 	if err != nil {
 		t.Fatal(err)
@@ -49,12 +49,75 @@ func TestNilLoggerUsesNoop(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	handler, err := NewHandler(transport, func(*http.Request) (core.Principal, error) { return core.Principal{}, nil }, func(*http.Request) bool { return true })
+	for _, test := range []struct {
+		name    string
+		auth    func(*http.Request) (core.Principal, error)
+		origin  func(*http.Request) bool
+		code    int
+		message string
+	}{
+		{"authentication", func(*http.Request) (core.Principal, error) { return core.Principal{}, core.ErrDenied }, func(*http.Request) bool { return true }, http.StatusUnauthorized, "subscription authentication denied"},
+		{"origin", func(*http.Request) (core.Principal, error) { return core.Principal{}, nil }, func(*http.Request) bool { return false }, http.StatusForbidden, "subscription origin denied"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			coreLogger, records := observer.New(zap.DebugLevel)
+			handler, err := NewHandlerWithLogger(zap.New(coreLogger), transport, test.auth, test.origin)
+			if err != nil {
+				t.Fatal(err)
+			}
+			response := httptest.NewRecorder()
+			handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/xrpc/com.atproto.sync.subscribeRepos", nil))
+			if response.Code != test.code {
+				t.Fatalf("status %d, want %d", response.Code, test.code)
+			}
+			entries := records.FilterMessage(test.message).All()
+			if len(entries) != 1 || entries[0].Level != zap.DebugLevel || entries[0].ContextMap()["path"] != "/xrpc/com.atproto.sync.subscribeRepos" {
+				t.Fatalf("record: %+v", entries)
+			}
+		})
+	}
+}
+
+func TestNilLoggerDenialDoesNotPanic(t *testing.T) {
+	sub, err := stream.NewSubscriber(fixtureLog{frame: []byte{1, 2, 3}}, allowSubscription{}, stream.PollingEventWaiter{Interval: time.Millisecond * 10}, 5)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if handler.logger == nil {
-		t.Fatal("nil logger was not replaced")
+	transport, err := stream.NewEventTransport(sub, time.Second, time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	handler, err := NewHandlerWithLogger(nil, transport, func(*http.Request) (core.Principal, error) {
+		return core.Principal{}, core.ErrDenied
+	}, func(*http.Request) bool { return true })
+	if err != nil {
+		t.Fatal(err)
+	}
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/xrpc/com.atproto.sync.subscribeRepos", nil))
+	if response.Code != http.StatusUnauthorized {
+		t.Fatalf("status %d", response.Code)
+	}
+}
+
+func TestUpgradeFailureIsLogged(t *testing.T) {
+	sub, err := stream.NewSubscriber(fixtureLog{frame: []byte{1, 2, 3}}, allowSubscription{}, stream.PollingEventWaiter{Interval: time.Millisecond * 10}, 5)
+	if err != nil {
+		t.Fatal(err)
+	}
+	transport, err := stream.NewEventTransport(sub, time.Second, time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	coreLogger, records := observer.New(zap.DebugLevel)
+	handler, err := NewHandlerWithLogger(zap.New(coreLogger), transport, func(*http.Request) (core.Principal, error) { return core.Principal{}, nil }, func(*http.Request) bool { return true })
+	if err != nil {
+		t.Fatal(err)
+	}
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/xrpc/com.atproto.sync.subscribeRepos", nil))
+	if entries := records.FilterMessage("websocket upgrade failed").All(); len(entries) != 1 {
+		t.Fatalf("upgrade failure records: %+v", entries)
 	}
 }
 

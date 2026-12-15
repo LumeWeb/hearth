@@ -115,11 +115,13 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		cursor = &value
 	}
 	if !h.origin(r) {
+		h.logger.Debug("subscription origin denied", zap.String("path", r.URL.Path))
 		http.Error(w, "origin denied", http.StatusForbidden)
 		return
 	}
 	p, err := h.auth(r)
 	if err != nil {
+		h.logger.Debug("subscription authentication denied", zap.String("path", r.URL.Path))
 		http.Error(w, "unauthorized", http.StatusUnauthorized)
 		return
 	}
